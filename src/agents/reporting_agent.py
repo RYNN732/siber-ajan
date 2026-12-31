@@ -244,7 +244,13 @@ class ReportingAgent(BaseAgent):
 
     def execute(self, context: dict[str, Any]) -> AgentResult:
         all_findings: list[dict[str, Any]] = list(context.get("findings", []))
-        target = str(context.get("scan_path") or context.get("target") or "project")
+        target = str(
+            context.get("scan_path")
+            or context.get("report_path")
+            or context.get("config_path")
+            or context.get("target")
+            or "project"
+        )
         task = str(context.get("task") or "Multi-agent security assessment")
         output_dir = Path(context.get("output_dir") or "reports")
         executed_agents: list[str] = list(context.get("executed_agents", []))

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from src.agents.analysis_agent import DefensiveAnalysisAgent
 from src.agents.base import AgentResult, BaseAgent
 from src.agents.code_agent import SourceCodeAnalysisAgent
 from src.agents.reporting_agent import ReportingAgent
@@ -13,6 +14,8 @@ from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
 from src.tools.base import ToolRegistry
 from src.tools.code_scanner import CodeSecurityScanner
+from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.report_parser import PassiveReportParser
 
 
 class OrchestratorAgent(BaseAgent):
@@ -33,7 +36,13 @@ class OrchestratorAgent(BaseAgent):
 
         if tool_registry is None:
             tool_registry = ToolRegistry()
+        registered = {item["name"] for item in tool_registry.list_tools()}
+        if "code_security_scanner" not in registered:
             tool_registry.register(CodeSecurityScanner(audit_logger=self.audit_logger))
+        if "passive_report_parser" not in registered:
+            tool_registry.register(PassiveReportParser(audit_logger=self.audit_logger))
+        if "config_hardening_auditor" not in registered:
+            tool_registry.register(ConfigHardeningAuditor(audit_logger=self.audit_logger))
         self.tool_registry = tool_registry
 
         self.specialists: list[BaseAgent] = (
@@ -44,7 +53,12 @@ class OrchestratorAgent(BaseAgent):
                     tool_registry=self.tool_registry,
                     llm_client=self.llm_client,
                     audit_logger=self.audit_logger,
-                )
+                ),
+                DefensiveAnalysisAgent(
+                    tool_registry=self.tool_registry,
+                    llm_client=self.llm_client,
+                    audit_logger=self.audit_logger,
+                ),
             ]
         )
         self.verification_agent = verification_agent or VerificationAgent(
@@ -69,6 +83,8 @@ class OrchestratorAgent(BaseAgent):
     def select_specialists(self, context: dict[str, Any]) -> list[BaseAgent]:
         """Select only the specialist agents relevant to the incoming task context."""
         scan_path = context.get("scan_path")
+        report_path = context.get("report_path")
+        config_path = context.get("config_path")
         task_text = str(context.get("task") or "").lower()
         target = context.get("target")
 
@@ -76,17 +92,28 @@ class OrchestratorAgent(BaseAgent):
         if not needs_code_scan and target:
             target_path = Path(str(target))
             if target_path.exists() and any(
-                keyword in task_text for keyword in ("code", "kod", "sast", "scan", "statik")
+                keyword in task_text for keyword in ("code", "kod", "sast", "statik")
             ):
                 needs_code_scan = True
+
+        needs_defensive_analysis = bool(report_path or config_path)
+        if not needs_defensive_analysis and target:
+            target_path = Path(str(target))
+            if target_path.exists() and any(
+                keyword in task_text
+                for keyword in ("sarif", "log", "report", "rapor", "config", "hardening", "yapılandırma")
+            ):
+                needs_defensive_analysis = True
 
         selected: list[BaseAgent] = []
         for agent in self.specialists:
             if isinstance(agent, SourceCodeAnalysisAgent):
                 if needs_code_scan:
                     selected.append(agent)
+            elif isinstance(agent, DefensiveAnalysisAgent):
+                if needs_defensive_analysis:
+                    selected.append(agent)
             else:
-                # Custom/future specialist agents can opt-in via `should_run(context)` if defined
                 should_run = getattr(agent, "should_run", None)
                 if callable(should_run):
                     if should_run(context):
@@ -98,7 +125,13 @@ class OrchestratorAgent(BaseAgent):
     def execute(self, context: dict[str, Any]) -> AgentResult:
         """Run the orchestrated workflow and audit every stage."""
         working_context = dict(context)
-        target = str(working_context.get("scan_path") or working_context.get("target") or "unknown")
+        target = str(
+            working_context.get("scan_path")
+            or working_context.get("report_path")
+            or working_context.get("config_path")
+            or working_context.get("target")
+            or "unknown"
+        )
         task = str(working_context.get("task") or f"Multi-agent security analysis ({target})")
         working_context["task"] = task
 

@@ -1,5 +1,6 @@
 """Multi-agent orchestration and specialist agents package."""
 
+from src.agents.analysis_agent import DefensiveAnalysisAgent
 from src.agents.base import AgentResult, BaseAgent
 from src.agents.code_agent import SourceCodeAnalysisAgent
 from src.agents.orchestrator import OrchestratorAgent
@@ -9,6 +10,7 @@ from src.agents.verification_agent import VerificationAgent
 __all__ = [
     "AgentResult",
     "BaseAgent",
+    "DefensiveAnalysisAgent",
     "OrchestratorAgent",
     "ReportingAgent",
     "SourceCodeAnalysisAgent",

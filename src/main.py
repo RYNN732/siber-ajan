@@ -23,6 +23,8 @@ from src.core.llm_client import OmniRouteClient
 from src.core.scope import ScopeGuard, ScopeViolationError
 from src.tools.base import ToolRegistry
 from src.tools.code_scanner import CodeSecurityScanner
+from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.report_parser import PassiveReportParser
 
 AGENT_NAME = "siber_ajan_cli"
 
@@ -70,7 +72,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3/4/5 Multi-Agent & SAST)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-6 Multi-Agent & Defensive)"
     )
     parser.add_argument(
         "--target",
@@ -87,6 +89,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="scan_code",
         help="Local directory or file path to scan for static code security issues.",
+    )
+    parser.add_argument(
+        "--analyze-report",
+        default=None,
+        dest="analyze_report",
+        help="Local SARIF, JSON security report, or plain-text/log file for passive analysis.",
+    )
+    parser.add_argument(
+        "--audit-config",
+        default=None,
+        dest="audit_config",
+        help="Local configuration file or directory to audit for defensive hardening.",
     )
     parser.add_argument(
         "--multi-agent",
@@ -170,6 +184,8 @@ def save_report(
 def _build_tool_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(CodeSecurityScanner(audit_logger=audit_logger))
+    registry.register(PassiveReportParser(audit_logger=audit_logger))
+    registry.register(ConfigHardeningAuditor(audit_logger=audit_logger))
     return registry
 
 
@@ -178,9 +194,11 @@ def _run_multi_agent_mode(
     audit_logger: AuditLogger,
     parser: argparse.ArgumentParser,
 ) -> int:
-    if not args.scan_code and not (args.target and args.task):
+    has_local_input = bool(args.scan_code or args.analyze_report or args.audit_config)
+    if not has_local_input and not (args.target and args.task):
         parser.error(
-            "With --multi-agent, provide --scan-code <path> or both --target and --task."
+            "With --multi-agent, provide --scan-code, --analyze-report, --audit-config, "
+            "or both --target and --task."
         )
 
     validated_target: str | None = None
@@ -207,11 +225,25 @@ def _run_multi_agent_mode(
         tool_registry=registry,
     )
 
+    default_task_parts: list[str] = []
+    if args.scan_code:
+        default_task_parts.append(f"static code security analysis ({args.scan_code})")
+    if args.analyze_report:
+        default_task_parts.append(f"passive security report/log analysis ({args.analyze_report})")
+    if args.audit_config:
+        default_task_parts.append(f"configuration hardening audit ({args.audit_config})")
+    default_task = (
+        "Multi-agent " + " & ".join(default_task_parts)
+        if default_task_parts
+        else "Multi-agent security analysis"
+    )
+
     context = {
         "scan_path": args.scan_code,
-        "target": validated_target or args.scan_code,
-        "task": args.task
-        or (f"Multi-agent static code security analysis ({args.scan_code})"),
+        "report_path": args.analyze_report,
+        "config_path": args.audit_config,
+        "target": validated_target or args.scan_code or args.analyze_report or args.audit_config,
+        "task": args.task or default_task,
         "output_dir": args.output_dir,
         "model": args.model,
     }
@@ -225,20 +257,29 @@ def _run_multi_agent_mode(
     return 0
 
 
-def _run_code_scan_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
-    scan_target = args.scan_code
+def _run_tool_and_report_mode(
+    args: argparse.Namespace,
+    audit_logger: AuditLogger,
+    *,
+    tool_name: str,
+    target_path: str,
+    action_name: str,
+    report_prefix: str,
+    report_title: str,
+    task_label: str,
+) -> int:
     registry = _build_tool_registry(audit_logger)
-    scanner = registry.get_tool("code_security_scanner")
+    tool = registry.get_tool(tool_name)
 
-    result = scanner.run(scan_target)
+    result = tool.run(target_path)
     if not result.success:
-        print(f"[ERROR] Code security scan failed: {result.error}", file=sys.stderr)
+        print(f"[ERROR] {tool_name} failed: {result.error}", file=sys.stderr)
         return 1
 
     audit_logger.log_event(
         agent_name=AGENT_NAME,
-        action="code_scan_report",
-        target=scan_target,
+        action=action_name,
+        target=target_path,
         status="STARTED",
         details={"findings_count": len(result.findings), "format": args.output_format},
     )
@@ -250,7 +291,8 @@ def _run_code_scan_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> 
     )
     findings_payload = json.dumps(
         {
-            "target": scan_target,
+            "tool": tool_name,
+            "target": target_path,
             "duration_ms": result.duration_ms,
             "findings_count": len(result.findings),
             "findings": result.findings,
@@ -259,7 +301,7 @@ def _run_code_scan_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> 
         ensure_ascii=False,
     )
     user_prompt = (
-        "Aşağıdaki statik kaynak kodu güvenliği tarama bulgularını değerlendirip "
+        "Aşağıdaki güvenlik analiz bulgularını değerlendirip "
         "Türkçe çözüm önerili teknik güvenlik raporu oluştur:\n\n"
         f"{findings_payload}"
     )
@@ -271,31 +313,31 @@ def _run_code_scan_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> 
             user_prompt=user_prompt,
             model=args.model,
         )
-        target_label = Path(scan_target).name or scan_target
+        target_label = Path(target_path).name or target_path
         report_path = save_report(
             content=report_content,
             target=target_label,
-            task=f"Static Code Security Scan ({scan_target})",
+            task=f"{task_label} ({target_path})",
             output_format=args.output_format,
             output_dir=args.output_dir,
-            prefix="code_scan",
-            title="Kaynak Kodu Güvenlik Tarama Raporu",
+            prefix=report_prefix,
+            title=report_title,
         )
     except Exception as exc:
         audit_logger.log_event(
             agent_name=AGENT_NAME,
-            action="code_scan_report",
-            target=scan_target,
+            action=action_name,
+            target=target_path,
             status="FAILED",
             details={"error": str(exc)},
         )
-        print(f"[ERROR] Failed to generate code security report: {exc}", file=sys.stderr)
+        print(f"[ERROR] Failed to generate security report: {exc}", file=sys.stderr)
         return 2
 
     audit_logger.log_event(
         agent_name=AGENT_NAME,
-        action="code_scan_report",
-        target=scan_target,
+        action=action_name,
+        target=target_path,
         status="COMPLETED",
         details={
             "report_path": str(report_path),
@@ -303,7 +345,7 @@ def _run_code_scan_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> 
         },
     )
     print(
-        f"[OK] Code scan completed ({len(result.findings)} finding(s)). "
+        f"[OK] {task_label} completed ({len(result.findings)} finding(s)). "
         f"Report saved to: {report_path}"
     )
     return 0
@@ -321,10 +363,45 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
         return _run_multi_agent_mode(args, audit_logger, parser)
 
     if args.scan_code:
-        return _run_code_scan_mode(args, audit_logger)
+        return _run_tool_and_report_mode(
+            args,
+            audit_logger,
+            tool_name="code_security_scanner",
+            target_path=args.scan_code,
+            action_name="code_scan_report",
+            report_prefix="code_scan",
+            report_title="Kaynak Kodu Güvenlik Tarama Raporu",
+            task_label="Static Code Security Scan",
+        )
+
+    if args.analyze_report:
+        return _run_tool_and_report_mode(
+            args,
+            audit_logger,
+            tool_name="passive_report_parser",
+            target_path=args.analyze_report,
+            action_name="passive_report_analysis",
+            report_prefix="report_analysis",
+            report_title="Pasif Güvenlik Raporu ve Log Analiz Raporu",
+            task_label="Passive Report Analysis",
+        )
+
+    if args.audit_config:
+        return _run_tool_and_report_mode(
+            args,
+            audit_logger,
+            tool_name="config_hardening_auditor",
+            target_path=args.audit_config,
+            action_name="config_hardening_report",
+            report_prefix="config_audit",
+            report_title="Yapılandırma Sertleştirme (Hardening) Raporu",
+            task_label="Configuration Hardening Audit",
+        )
 
     if not args.target or not args.task:
-        parser.error("Provide either --scan-code <path> or both --target and --task.")
+        parser.error(
+            "Provide --scan-code, --analyze-report, --audit-config, or both --target and --task."
+        )
 
     scope_guard = ScopeGuard.from_env()
 

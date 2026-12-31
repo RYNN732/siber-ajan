@@ -126,8 +126,12 @@ class VerificationAgent(BaseAgent):
                 ),
             }
 
-        # 3. Commented-out line check
-        if source_line is not None and _COMMENT_LINE_RE.match(source_line):
+        # 3. Commented-out line check (skip for aggregated log findings)
+        if (
+            not rule_id.startswith("LOG-")
+            and source_line is not None
+            and _COMMENT_LINE_RE.match(source_line)
+        ):
             return {
                 **finding,
                 "verified": False,
@@ -205,7 +209,11 @@ class VerificationAgent(BaseAgent):
 
     def execute(self, context: dict[str, Any]) -> AgentResult:
         raw_findings: list[dict[str, Any]] = list(context.get("findings", []))
-        scan_path = context.get("scan_path")
+        scan_path = (
+            context.get("scan_path")
+            or context.get("config_path")
+            or context.get("report_path")
+        )
         target = str(scan_path or context.get("target") or "unknown")
         task = str(context.get("task") or "Finding verification and false-positive triage")
         model = context.get("model")

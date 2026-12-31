@@ -11,6 +11,7 @@ from openai import OpenAI
 from src.core.audit import AuditLogger
 
 ModelTier = Literal["fast", "strong"]
+DEFAULT_MAX_TOKENS = 4096
 
 
 def _extract_token_usage(response: Any) -> dict[str, int]:
@@ -61,6 +62,7 @@ class OmniRouteClient:
         fast_model: str | None = None,
         strong_model: str | None = None,
         audit_logger: AuditLogger | None = None,
+        default_max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
         load_dotenv()
         self.base_url = base_url or os.getenv("OMNIROUTE_BASE_URL", "http://localhost:20128/v1")
@@ -69,6 +71,7 @@ class OmniRouteClient:
         self.fast_model = fast_model or os.getenv("FAST_MODEL") or self.default_model
         self.strong_model = strong_model or os.getenv("STRONG_MODEL") or self.default_model
         self.audit_logger = audit_logger
+        self.default_max_tokens = default_max_tokens
 
         self.last_model: str = self.default_model
         self.last_usage: dict[str, int] = {
@@ -104,16 +107,19 @@ class OmniRouteClient:
         tier: ModelTier | None = None,
         agent_name: str = "omniroute_client",
         target: str = "llm",
+        max_tokens: int | None = None,
         **kwargs: Any,
     ) -> str:
         """Send a system + user prompt to OmniRoute, track token usage, and return text."""
         selected_model = self.resolve_model(model=model, tier=tier)
+        resolved_max_tokens = self.default_max_tokens if max_tokens is None else max_tokens
         response = self.client.chat.completions.create(
             model=selected_model,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
+            max_tokens=resolved_max_tokens,
             **kwargs,
         )
 

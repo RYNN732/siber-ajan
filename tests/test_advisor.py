@@ -85,10 +85,11 @@ class TestSecurityAdvisorAgent:
         assert result.metadata["token_usage"]["total_tokens"] == 200
         assert "Eksik güvenlik başlıkları" in result.summary
 
-        # Verify tier="strong" selected STRONG_MODEL and injected RAG context into prompt
+        # Verify tier="strong" selected STRONG_MODEL, default max_tokens=4096, and injected RAG context
         mock_create.assert_called_once()
         call_kwargs = mock_create.call_args.kwargs
         assert call_kwargs["model"] == "strong-advisor-model"
+        assert call_kwargs["max_tokens"] == 4096
         user_msg = call_kwargs["messages"][1]["content"]
         assert "WEB-HEADERS-CSP" in user_msg
         assert "nginx/1.18" in user_msg

@@ -11,6 +11,8 @@ from src.core.chat_history import ChatHistoryStore
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 
+DEFAULT_ADVISOR_MAX_TOKENS = 4096
+
 ADVISOR_SYSTEM_PROMPT = (
     "Sen kıdemli bir savunma güvenliği (AppSec/Blue Team) ve laboratuvar analiz danışmanısın. "
     "Kullanıcının sorusunu, yapıştırdığı pasif araç/log/başlık çıktılarını ve yerel bilgi "
@@ -182,6 +184,7 @@ class SecurityAdvisorAgent(BaseAgent):
             model or getattr(self.llm_client, "strong_model", "") or "auto"
         )
         try:
+            max_tokens = int(context.get("max_tokens") or DEFAULT_ADVISOR_MAX_TOKENS)
             answer = self.llm_client.chat(
                 system_prompt=ADVISOR_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
@@ -189,6 +192,7 @@ class SecurityAdvisorAgent(BaseAgent):
                 tier="strong",
                 agent_name=self.name,
                 target=target_label,
+                max_tokens=max_tokens,
             ).strip()
             token_usage = self._read_last_token_usage()
             last_model_attr = getattr(self.llm_client, "last_model", None)

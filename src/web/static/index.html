@@ -191,6 +191,7 @@
     }
 
     input[type="text"],
+    input[type="password"],
     input[type="number"],
     select,
     textarea {
@@ -481,18 +482,122 @@
       margin-bottom: 14px;
       gap: 10px;
     }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .btn-logout {
+      display: none;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-logout:hover {
+      background: rgba(239, 68, 68, 0.24);
+    }
+
+    .auth-user-pill {
+      display: none;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #7dd3fc;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    .auth-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(11, 17, 32, 0.94);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 9999;
+    }
+
+    .auth-overlay.show {
+      display: flex;
+    }
+
+    .auth-card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px;
+      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55);
+    }
+
+    .auth-card h2 {
+      font-size: 1.25rem;
+      color: #f8fafc;
+      margin-bottom: 6px;
+    }
+
+    .auth-card p {
+      font-size: 0.86rem;
+      color: var(--text-muted);
+      margin-bottom: 18px;
+    }
+
+    .auth-field {
+      margin-bottom: 14px;
+    }
+
+    .auth-submit {
+      width: 100%;
+      margin-top: 6px;
+    }
   </style>
 </head>
 <body>
+  <div id="auth-overlay" class="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="auth-card">
+      <h2 id="auth-modal-title">Yönetim Paneli Girişi</h2>
+      <p>Bu yerel oturum kimlik doğrulama ile korunuyor. Devam etmek için giriş yapın.</p>
+      <form id="login-form">
+        <div class="auth-field">
+          <label for="login-username">Kullanıcı Adı</label>
+          <input type="text" id="login-username" autocomplete="username" value="admin" required />
+        </div>
+        <div class="auth-field">
+          <label for="login-password">Parola</label>
+          <input type="password" id="login-password" autocomplete="current-password" required />
+        </div>
+        <button type="submit" id="login-submit-btn" class="btn btn-primary auth-submit">Giriş Yap</button>
+      </form>
+      <div id="login-error" class="alert" style="margin-top: 12px;"></div>
+    </div>
+  </div>
+
   <div class="container">
     <header>
       <div class="brand">
         <h1>Siber Ajan — Yerel Yönetim Paneli</h1>
         <p>Modüler Savunma Güvenliği Analizi, Hafıza ve Denetim Merkezi</p>
       </div>
-      <div class="badge-local">
-        <span class="dot"></span>
-        <span>Yalnızca Yerel Erişim (127.0.0.1)</span>
+      <div class="header-actions">
+        <div class="badge-local">
+          <span class="dot"></span>
+          <span>Yalnızca Yerel Erişim (127.0.0.1)</span>
+        </div>
+        <span id="auth-user-pill" class="auth-user-pill"></span>
+        <button type="button" id="logout-btn" class="btn-logout">Çıkış Yap</button>
       </div>
     </header>
 
@@ -1161,8 +1266,88 @@
     document.getElementById("refresh-reports-btn").addEventListener("click", () => loadReports());
     document.getElementById("refresh-audit-btn").addEventListener("click", () => loadAudit());
 
+    // Authentication UI & initial boot
+    const authOverlay = document.getElementById("auth-overlay");
+    const loginForm = document.getElementById("login-form");
+    const loginError = document.getElementById("login-error");
+    const loginSubmitBtn = document.getElementById("login-submit-btn");
+    const logoutBtn = document.getElementById("logout-btn");
+    const authUserPill = document.getElementById("auth-user-pill");
+
+    function setAuthenticatedUI(authEnabled, authenticated, username) {
+      if (authEnabled && !authenticated) {
+        authOverlay.classList.add("show");
+        logoutBtn.style.display = "none";
+        authUserPill.style.display = "none";
+        return;
+      }
+      authOverlay.classList.remove("show");
+      if (authEnabled && authenticated) {
+        authUserPill.textContent = `Oturum: ${username || "admin"}`;
+        authUserPill.style.display = "inline-block";
+        logoutBtn.style.display = "inline-block";
+      } else {
+        authUserPill.style.display = "none";
+        logoutBtn.style.display = "none";
+      }
+    }
+
+    async function checkAuthAndBoot() {
+      try {
+        const res = await fetch("/api/auth/status");
+        const data = await res.json();
+        setAuthenticatedUI(Boolean(data.auth_enabled), Boolean(data.authenticated), data.username);
+        if (!data.auth_enabled || data.authenticated) {
+          loadStatus();
+        }
+      } catch (err) {
+        console.error("Auth durum kontrolü hatası:", err);
+        loadStatus();
+      }
+    }
+
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const username = document.getElementById("login-username").value.trim();
+      const password = document.getElementById("login-password").value;
+      loginSubmitBtn.disabled = true;
+      loginSubmitBtn.textContent = "Doğrulanıyor...";
+      loginError.className = "alert";
+
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          loginError.className = "alert show error";
+          loginError.textContent = data.detail || "Giriş başarısız.";
+        } else {
+          document.getElementById("login-password").value = "";
+          setAuthenticatedUI(true, true, data.username);
+          loadStatus();
+        }
+      } catch (err) {
+        loginError.className = "alert show error";
+        loginError.textContent = `Bağlantı hatası: ${err.message}`;
+      } finally {
+        loginSubmitBtn.disabled = false;
+        loginSubmitBtn.textContent = "Giriş Yap";
+      }
+    });
+
+    logoutBtn.addEventListener("click", async () => {
+      try {
+        await fetch("/api/auth/logout", { method: "POST" });
+      } finally {
+        setAuthenticatedUI(true, false, null);
+      }
+    });
+
     // Initial load
-    loadStatus();
+    checkAuthAndBoot();
   </script>
 </body>
 </html>

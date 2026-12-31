@@ -1,6 +1,7 @@
 """Core modules for scope enforcement, audit logging, memory, chat history, seeder, and LLM."""
 
 from src.core.audit import AuditEvent, AuditLogger
+from src.core.auth import AuthManager, SESSION_COOKIE_NAME, hash_password, verify_password
 from src.core.chat_history import ChatHistoryStore, ChatMessage
 from src.core.kb_seeder import (
     METHODOLOGY_ENTRIES,
@@ -20,6 +21,7 @@ from src.core.security_guard import (
 __all__ = [
     "AuditEvent",
     "AuditLogger",
+    "AuthManager",
     "ChatHistoryStore",
     "ChatMessage",
     "KnowledgeBase",
@@ -27,9 +29,12 @@ __all__ = [
     "MemoryEntry",
     "OmniRouteClient",
     "PROMPT_INJECTION_GUARD_RULE",
+    "SESSION_COOKIE_NAME",
     "ScopeGuard",
     "ScopeViolationError",
     "SecurityGuard",
     "SecurityGuardError",
+    "hash_password",
     "seed_knowledge_base",
+    "verify_password",
 ]

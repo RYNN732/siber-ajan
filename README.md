@@ -44,6 +44,8 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisin
 | **XXE & Boyut Koruması** | XML ayrıştırıcı `<!DOCTYPE`, `<!ENTITY` ve `SYSTEM`/`PUBLIC` varlık tanımlarını reddeder; yükleme ve HTTP istek gövdesi boyut sınırlarını (10 MB / 12 MB) uygular. |
 | **Path Traversal Koruması** | `/api/reports/{filename}`, `/download` ve `/pdf` uç noktaları `_safe_resolve_report()` ile yalnızca `reports/` dizini içindeki geçerli dosyalara erişime izin verir. |
 | **Web Paneli Öz-Güvenlik Sertleştirmesi** | Sunucu yalnızca `127.0.0.1` üzerinde dinler. Host Header doğrulaması (DNS Rebinding koruması, sahte Host -> `403`), zorunlu güvenlik başlıkları (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`) ve stack trace / yerel yol sızdırmayan hata yönetimi uygulanır. |
+| **Kimlik Doğrulama (`AUTH_ENABLED`)** | Opsiyonel PBKDF2-HMAC-SHA256 parola doğrulaması (`hmac.compare_digest`), imzalı süreli HS256 oturum token'ı (`HttpOnly; SameSite=Strict` cookie veya `Authorization: Bearer`) ve yetkisiz isteklerde `401` + `AuditLogger` (`AUTH_FAILED`) kaydı. |
+| **Hız Sınırı (`RATE_LIMIT_ENABLED`)** | IP bazlı bellek içi kayan pencere (sliding window) hız sınırı: genel API için dakikada 120, ağır uç noktalar (`/api/run`, `/api/analyze`, `/api/reports/import`, `/api/auth/login`, `/api/chat`) için dakikada 20 istek; aşımda `429 Too Many Requests` + `Retry-After`. |
 
 ---
 
@@ -64,8 +66,14 @@ python -m venv .venv
 
 # 3. Ortam yapılandırma dosyasını oluşturun
 Copy-Item .env.example .env
-# .env dosyasını açıp OMNIROUTE_BASE_URL, OMNIROUTE_API_KEY ve ALLOWED_TARGETS değerlerini düzenleyin.
+# .env dosyasını açıp OMNIROUTE_BASE_URL, OMNIROUTE_API_KEY, ALLOWED_TARGETS
+# ve isteğe bağlı AUTH_* / RATE_LIMIT_* ayarlarını düzenleyin.
 ```
+
+#### Opsiyonel Kimlik Doğrulama ve Hız Sınırı Ayarları (`.env`)
+- `AUTH_ENABLED=true` yapıldığında `/api/auth/login`, `/api/auth/status` ve `/api/auth/logout` dışındaki tüm `/api/*` uç noktaları oturum token'ı ister ve panel açılışında koyu temalı giriş ekranı gösterilir.
+- `AUTH_PASSWORD` yerine önceden üretilmiş PBKDF2 hash (`AUTH_PASSWORD_HASH`) ve özel imza anahtarı (`AUTH_SECRET_KEY`) tanımlanabilir.
+- `RATE_LIMIT_ENABLED`, `RATE_LIMIT_GENERAL_PER_MIN` (varsayılan: `120`) ve `RATE_LIMIT_HEAVY_PER_MIN` (varsayılan: `20`) ile hız sınırı ortam bazlı ayarlanabilir.
 
 ---
 

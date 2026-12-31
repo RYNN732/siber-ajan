@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timezone
+import math
 import os
 from pathlib import Path
 import re
+import threading
+import time
 from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
@@ -18,6 +22,7 @@ from src.agents.orchestrator import OrchestratorAgent
 from src.agents.reporting_agent import ReportingAgent
 from src.agents.verification_agent import VerificationAgent
 from src.core.audit import AuditLogger
+from src.core.auth import AuthManager, SESSION_COOKIE_NAME
 from src.core.chat_history import ChatHistoryStore
 from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
@@ -45,6 +50,93 @@ SECURITY_HEADERS: dict[str, str] = {
 }
 ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
 MAX_REQUEST_BODY_BYTES: int = 12 * 1024 * 1024  # 12 MB (supports up to 10 MB XML/JSON + JSON envelope)
+
+DEFAULT_RATE_LIMIT_GENERAL_PER_MIN: int = 120
+DEFAULT_RATE_LIMIT_HEAVY_PER_MIN: int = 20
+DEFAULT_RATE_LIMIT_WINDOW_SECONDS: int = 60
+
+HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/analyze",
+        "/api/run",
+        "/api/reports/import",
+        "/api/auth/login",
+        "/api/chat",
+    }
+)
+AUTH_PUBLIC_API_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/auth/login",
+        "/api/auth/status",
+        "/api/auth/logout",
+    }
+)
+
+
+def _parse_int_env(var_name: str, default: int, *, minimum: int = 1) -> int:
+    raw = os.getenv(var_name, "").strip()
+    if raw.isdigit():
+        return max(minimum, int(raw))
+    return default
+
+
+def _parse_bool_env(var_name: str, default: bool) -> bool:
+    raw = os.getenv(var_name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+class _SlidingWindowRateLimiter:
+    """Thread-safe in-memory per-IP sliding window rate limiter."""
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        general_limit: int = DEFAULT_RATE_LIMIT_GENERAL_PER_MIN,
+        heavy_limit: int = DEFAULT_RATE_LIMIT_HEAVY_PER_MIN,
+        window_seconds: int = DEFAULT_RATE_LIMIT_WINDOW_SECONDS,
+    ) -> None:
+        self.enabled = enabled
+        self.general_limit = max(1, int(general_limit))
+        self.heavy_limit = max(1, int(heavy_limit))
+        self.window_seconds = max(1, int(window_seconds))
+        self._buckets: dict[tuple[str, str], deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def check(self, client_ip: str, path: str) -> tuple[bool, int]:
+        """Return (allowed, retry_after_seconds)."""
+        if not self.enabled:
+            return True, 0
+
+        is_heavy = path in HEAVY_RATE_LIMIT_PATHS
+        bucket_name = "heavy" if is_heavy else "general"
+        limit = self.heavy_limit if is_heavy else self.general_limit
+
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        key = (client_ip, bucket_name)
+
+        with self._lock:
+            entries = self._buckets.setdefault(key, deque())
+            while entries and entries[0] <= cutoff:
+                entries.popleft()
+
+            if len(entries) >= limit:
+                oldest = entries[0]
+                retry_after = max(1, int(math.ceil(self.window_seconds - (now - oldest))))
+                return False, retry_after
+
+            entries.append(now)
+            return True, 0
+
+
+class LoginRequest(BaseModel):
+    """Credentials payload for POST /api/auth/login."""
+
+    username: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=1, max_length=256)
 
 _LOCAL_PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\[^\s\"'<>|]+|/(?:home|Users|var|etc|tmp|opt|usr|root)/[^\s\"'<>|]+)"
@@ -207,17 +299,47 @@ def create_app(
     chat_db: str | Path | None = None,
     llm_client: OmniRouteClient | None = None,
     max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
+    auth_manager: AuthManager | None = None,
+    rate_limit_enabled: bool | None = None,
+    rate_limit_general: int | None = None,
+    rate_limit_heavy: int | None = None,
+    rate_limit_window_seconds: int | None = None,
 ) -> FastAPI:
     """Create a configured FastAPI application instance."""
+    load_dotenv()
     reports_path = Path(reports_dir)
     audit_path = Path(audit_db)
     memory_path = Path(memory_db)
     chat_path = Path(chat_db) if chat_db is not None else (audit_path.parent / "chat_history.db")
 
+    active_auth = auth_manager if auth_manager is not None else AuthManager(load_env=True)
+    rate_limiter = _SlidingWindowRateLimiter(
+        enabled=(
+            rate_limit_enabled
+            if rate_limit_enabled is not None
+            else _parse_bool_env("RATE_LIMIT_ENABLED", default=True)
+        ),
+        general_limit=(
+            rate_limit_general
+            if rate_limit_general is not None
+            else _parse_int_env("RATE_LIMIT_GENERAL_PER_MIN", DEFAULT_RATE_LIMIT_GENERAL_PER_MIN)
+        ),
+        heavy_limit=(
+            rate_limit_heavy
+            if rate_limit_heavy is not None
+            else _parse_int_env("RATE_LIMIT_HEAVY_PER_MIN", DEFAULT_RATE_LIMIT_HEAVY_PER_MIN)
+        ),
+        window_seconds=(
+            rate_limit_window_seconds
+            if rate_limit_window_seconds is not None
+            else _parse_int_env("RATE_LIMIT_WINDOW_SECONDS", DEFAULT_RATE_LIMIT_WINDOW_SECONDS)
+        ),
+    )
+
     application = FastAPI(
         title="Siber Ajan - Yerel Yönetim Paneli",
         description="Modüler otonom savunma güvenliği ajanı için yerel (127.0.0.1) yönetim arayüzü.",
-        version="2.0.0",
+        version="3.1.0",
     )
 
     def _get_services() -> tuple[AuditLogger, KnowledgeBase, ToolRegistry]:
@@ -281,7 +403,67 @@ def create_app(
                     headers=SECURITY_HEADERS,
                 )
 
-        # 3. Execute downstream route with safe error boundary & mandatory security headers
+        req_path = request.url.path
+        client_ip = request.client.host if request.client is not None else "unknown"
+
+        # 3. Sliding-window per-IP Rate Limiting on API routes
+        if req_path.startswith("/api/"):
+            allowed, retry_after = rate_limiter.check(client_ip, req_path)
+            if not allowed:
+                try:
+                    audit_logger, _, _ = _get_services()
+                    audit_logger.log_event(
+                        agent_name="web_rate_limit",
+                        action="rate_limit",
+                        target=req_path,
+                        status="RATE_LIMITED",
+                        details={"client_ip": client_ip, "retry_after": retry_after},
+                    )
+                except Exception:
+                    pass
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "detail": (
+                            "Çok fazla istek gönderildi. Lütfen biraz bekleyip tekrar deneyin."
+                        )
+                    },
+                    headers={**SECURITY_HEADERS, "Retry-After": str(retry_after)},
+                )
+
+        # 4. Optional Authentication Guard for /api/* (when AUTH_ENABLED=true)
+        if (
+            active_auth.enabled
+            and req_path.startswith("/api/")
+            and req_path not in AUTH_PUBLIC_API_PATHS
+        ):
+            token = active_auth.extract_token(
+                request.headers.get("authorization"),
+                request.cookies.get(SESSION_COOKIE_NAME),
+            )
+            claims = active_auth.verify_token(token) if token else None
+            if claims is None:
+                try:
+                    audit_logger, _, _ = _get_services()
+                    audit_logger.log_event(
+                        agent_name="web_auth",
+                        action="api_access",
+                        target=req_path,
+                        status="AUTH_FAILED",
+                        details={"client_ip": client_ip, "method": request.method},
+                    )
+                except Exception:
+                    pass
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "detail": "Kimlik doğrulama gerekli veya oturum süresi dolmuş."
+                    },
+                    headers={**SECURITY_HEADERS, "WWW-Authenticate": "Bearer"},
+                )
+            request.state.auth_user = claims.get("sub")
+
+        # 5. Execute downstream route with safe error boundary & mandatory security headers
         try:
             response = await call_next(request)
         except Exception as exc:
@@ -346,6 +528,108 @@ def create_app(
             raise HTTPException(status_code=500, detail="Dashboard arayüz dosyası bulunamadı.")
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
         return HTMLResponse(content=html, status_code=200)
+
+    @application.get("/api/auth/status")
+    def get_auth_status(request: Request) -> dict[str, Any]:
+        if not active_auth.enabled:
+            return {
+                "auth_enabled": False,
+                "authenticated": True,
+                "username": None,
+            }
+
+        token = active_auth.extract_token(
+            request.headers.get("authorization"),
+            request.cookies.get(SESSION_COOKIE_NAME),
+        )
+        claims = active_auth.verify_token(token) if token else None
+        return {
+            "auth_enabled": True,
+            "authenticated": claims is not None,
+            "username": claims.get("sub") if claims else None,
+        }
+
+    @application.post("/api/auth/login")
+    def login(payload: LoginRequest, request: Request) -> JSONResponse:
+        audit_logger, _, _ = _get_services()
+        client_ip = request.client.host if request.client is not None else "unknown"
+
+        if not active_auth.enabled:
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "status": "SUCCESS",
+                    "auth_enabled": False,
+                    "authenticated": True,
+                    "username": payload.username.strip(),
+                },
+            )
+
+        if not active_auth.authenticate(payload.username, payload.password):
+            audit_logger.log_event(
+                agent_name="web_auth",
+                action="login",
+                target=client_ip,
+                status="AUTH_FAILED",
+                details={"username": payload.username.strip()},
+            )
+            raise HTTPException(
+                status_code=401,
+                detail="Geçersiz kullanıcı adı veya parola.",
+            )
+
+        token = active_auth.create_token(active_auth.username)
+        audit_logger.log_event(
+            agent_name="web_auth",
+            action="login",
+            target=client_ip,
+            status="COMPLETED",
+            details={"username": active_auth.username},
+        )
+        response = JSONResponse(
+            status_code=200,
+            content={
+                "status": "SUCCESS",
+                "auth_enabled": True,
+                "authenticated": True,
+                "username": active_auth.username,
+                "access_token": token,
+                "token_type": "bearer",
+                "expires_in": active_auth.token_ttl_seconds,
+            },
+        )
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            max_age=active_auth.token_ttl_seconds,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        return response
+
+    @application.post("/api/auth/logout")
+    def logout(request: Request) -> JSONResponse:
+        audit_logger, _, _ = _get_services()
+        client_ip = request.client.host if request.client is not None else "unknown"
+        audit_logger.log_event(
+            agent_name="web_auth",
+            action="logout",
+            target=client_ip,
+            status="COMPLETED",
+            details={},
+        )
+        response = JSONResponse(
+            status_code=200,
+            content={"status": "SUCCESS", "authenticated": False},
+        )
+        response.delete_cookie(
+            key=SESSION_COOKIE_NAME,
+            path="/",
+            samesite="strict",
+            httponly=True,
+        )
+        return response
 
     @application.get("/api/status")
     def get_status() -> dict[str, Any]:

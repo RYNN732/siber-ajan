@@ -330,6 +330,20 @@ class OrchestratorAgent(BaseAgent):
         false_positive_count = reporting_result.metadata.get("false_positive_count", 0)
         risk_distribution = reporting_result.metadata.get("risk_distribution", {})
 
+        total_token_usage = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        }
+        for stage in stage_results:
+            stage_meta = stage.get("metadata") if isinstance(stage, dict) else None
+            stage_usage = stage_meta.get("token_usage") if isinstance(stage_meta, dict) else None
+            if isinstance(stage_usage, dict):
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    val = stage_usage.get(key, 0)
+                    if isinstance(val, int) and not isinstance(val, bool):
+                        total_token_usage[key] += val
+
         self.audit_logger.log_event(
             agent_name=self.name,
             action="orchestration",
@@ -340,6 +354,8 @@ class OrchestratorAgent(BaseAgent):
                 "skipped_agents": skipped_names,
                 "verified_count": verified_count,
                 "false_positive_count": false_positive_count,
+                "total_tokens": total_token_usage["total_tokens"],
+                "token_usage": total_token_usage,
                 "report_path": report_path,
             },
         )
@@ -361,6 +377,8 @@ class OrchestratorAgent(BaseAgent):
                 "verified_count": verified_count,
                 "false_positive_count": false_positive_count,
                 "risk_distribution": risk_distribution,
+                "total_tokens": total_token_usage["total_tokens"],
+                "token_usage": total_token_usage,
                 "historical_context": historical_context,
                 "historical_context_count": len(historical_context),
                 "triaged_findings": verification_result.findings,

@@ -125,3 +125,31 @@ class AuditLogger:
             return [AuditEvent(**dict(row)) for row in rows]
         finally:
             conn.close()
+
+    def get_total_tokens_logged(self) -> int:
+        """Sum total_tokens across all logged LLM calls (`action = 'llm_chat'`)."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT details
+                FROM audit_logs
+                WHERE action = 'llm_chat' AND status = 'COMPLETED'
+                """
+            ).fetchall()
+            total = 0
+            for row in rows:
+                raw_details = row["details"]
+                if not raw_details:
+                    continue
+                try:
+                    parsed = json.loads(raw_details)
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if isinstance(parsed, dict):
+                    val = parsed.get("total_tokens", 0)
+                    if isinstance(val, int) and not isinstance(val, bool):
+                        total += val
+            return total
+        finally:
+            conn.close()

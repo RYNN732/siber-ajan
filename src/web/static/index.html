@@ -468,6 +468,11 @@
         <div class="stat-value" id="stat-memory">-</div>
         <div class="stat-sub" id="stat-last-audit">Son denetim: -</div>
       </div>
+      <div class="stat-card">
+        <div class="stat-label">Aktif Modeller / Toplam Token</div>
+        <div class="stat-value" id="stat-tokens">0</div>
+        <div class="stat-sub" id="stat-models-list">Hızlı: - · Güçlü: -</div>
+      </div>
     </section>
 
     <nav class="tabs" role="tablist">
@@ -607,6 +612,11 @@
         document.getElementById("stat-tools").textContent = data.tools_count;
         document.getElementById("stat-reports").textContent = data.reports_count;
         document.getElementById("stat-memory").textContent = data.memory_count;
+        document.getElementById("stat-tokens").textContent =
+          (data.total_tokens_logged ?? 0).toLocaleString("tr-TR");
+        const models = data.models || {};
+        document.getElementById("stat-models-list").textContent =
+          `Hızlı: ${models.fast_model || "auto"} · Güçlü: ${models.strong_model || "auto"}`;
         const toolNames = (data.tools || []).map((t) => t.name).join(", ");
         document.getElementById("stat-tools-list").textContent = toolNames || "Kayıtlı araç yok";
         if (data.last_audit_event) {

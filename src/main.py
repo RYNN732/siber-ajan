@@ -251,7 +251,7 @@ def _run_multi_agent_mode(
             return 1
 
     registry = _build_tool_registry(audit_logger)
-    client = OmniRouteClient()
+    client = OmniRouteClient(audit_logger=audit_logger)
     memory_path = args.memory_db or str(audit_logger.db_path.parent / "memory.db")
     knowledge_base = KnowledgeBase(db_path=memory_path)
     orchestrator = OrchestratorAgent(
@@ -343,11 +343,14 @@ def _run_tool_and_report_mode(
     )
 
     try:
-        client = OmniRouteClient()
+        client = OmniRouteClient(audit_logger=audit_logger)
         report_content = client.chat(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             model=args.model,
+            tier="strong",
+            agent_name=AGENT_NAME,
+            target=target_path,
         )
         target_label = Path(target_path).name or target_path
         report_path = save_report(
@@ -548,11 +551,14 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     )
 
     try:
-        client = OmniRouteClient()
+        client = OmniRouteClient(audit_logger=audit_logger)
         plan_content = client.chat(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             model=args.model,
+            tier="strong",
+            agent_name=AGENT_NAME,
+            target=validated_target,
         )
         report_path = save_report(
             content=plan_content,

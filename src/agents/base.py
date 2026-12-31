@@ -30,8 +30,19 @@ class BaseAgent(ABC):
         llm_client: OmniRouteClient | None = None,
         audit_logger: AuditLogger | None = None,
     ) -> None:
-        self._llm_client = llm_client or OmniRouteClient()
         self._audit_logger = audit_logger or AuditLogger()
+        self._llm_client = llm_client or OmniRouteClient(audit_logger=self._audit_logger)
+
+    def _read_last_token_usage(self) -> dict[str, int]:
+        """Safely read last token usage dict from llm_client (handles mocked clients)."""
+        raw = getattr(self._llm_client, "last_usage", None)
+        if not isinstance(raw, dict):
+            return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        result: dict[str, int] = {}
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            val = raw.get(key, 0)
+            result[key] = val if isinstance(val, int) and not isinstance(val, bool) else 0
+        return result
 
     @property
     @abstractmethod

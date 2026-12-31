@@ -58,7 +58,8 @@ class ReportingAgent(BaseAgent):
         false_positive_count: int,
         risk_distribution: dict[str, int],
         model: str | None = None,
-    ) -> str:
+    ) -> tuple[str, dict[str, int]]:
+        zero_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         if self.use_llm:
             payload = {
                 "target": target,
@@ -88,9 +89,13 @@ class ReportingAgent(BaseAgent):
                     system_prompt=REPORTING_SYSTEM_PROMPT,
                     user_prompt=user_prompt,
                     model=model,
+                    tier="strong",
+                    agent_name=self.name,
+                    target=target,
                 ).strip()
+                usage = self._read_last_token_usage()
                 if narrative:
-                    return narrative
+                    return narrative, usage
             except Exception:
                 pass
 
@@ -98,7 +103,8 @@ class ReportingAgent(BaseAgent):
             return (
                 f"`{target}` hedefinde gerçekleştirilen çoklu ajan güvenlik analizinde "
                 f"doğrulanmış aktif güvenlik bulgusu tespit edilmemiştir "
-                f"(elenen yanlış pozitif sayısı: {false_positive_count})."
+                f"(elenen yanlış pozitif sayısı: {false_positive_count}).",
+                zero_usage,
             )
 
         return (
@@ -107,7 +113,8 @@ class ReportingAgent(BaseAgent):
             f"**{false_positive_count} olası yanlış pozitif** doğrulama aşamasında elenmiştir. "
             f"Risk dağılımı: **{risk_distribution['high']} High**, "
             f"**{risk_distribution['medium']} Medium**, "
-            f"**{risk_distribution['low']} Low**."
+            f"**{risk_distribution['low']} Low**.",
+            zero_usage,
         )
 
     def _build_markdown_report(
@@ -327,7 +334,7 @@ class ReportingAgent(BaseAgent):
             else:
                 risk_distribution["low"] += 1
 
-        executive_narrative = self._generate_executive_narrative(
+        executive_narrative, token_usage = self._generate_executive_narrative(
             target=target,
             task=task,
             verified_findings=verified_findings,
@@ -386,6 +393,8 @@ class ReportingAgent(BaseAgent):
                 "verified_count": len(verified_findings),
                 "false_positive_count": len(false_positives),
                 "risk_distribution": risk_distribution,
+                "model_tier": "strong",
+                "total_tokens": token_usage["total_tokens"],
             },
         )
 
@@ -406,6 +415,8 @@ class ReportingAgent(BaseAgent):
                 "risk_distribution": risk_distribution,
                 "historical_count": len(historical_context),
                 "recurring_rule_ids": recurring_rule_ids,
+                "model_tier": "strong",
+                "token_usage": token_usage,
                 "report_content": markdown_content,
             },
         )

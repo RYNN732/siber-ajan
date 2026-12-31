@@ -180,10 +180,13 @@ class VerificationAgent(BaseAgent):
     def _run_llm_verification(
         self,
         triaged_findings: list[dict[str, Any]],
+        *,
+        target: str = "unknown",
         model: str | None = None,
-    ) -> str:
+    ) -> tuple[str, dict[str, int]]:
+        zero_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         if not self.use_llm or not triaged_findings:
-            return ""
+            return "", zero_usage
         compact_payload = [
             {
                 "file": item.get("file"),
@@ -202,13 +205,17 @@ class VerificationAgent(BaseAgent):
             f"{json.dumps(compact_payload, ensure_ascii=False, indent=2)}"
         )
         try:
-            return self.llm_client.chat(
+            text = self.llm_client.chat(
                 system_prompt=VERIFICATION_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
                 model=model,
+                tier="fast",
+                agent_name=self.name,
+                target=target,
             ).strip()
+            return text, self._read_last_token_usage()
         except Exception:
-            return ""
+            return "", zero_usage
 
     def execute(self, context: dict[str, Any]) -> AgentResult:
         raw_findings: list[dict[str, Any]] = list(context.get("findings", []))
@@ -256,7 +263,9 @@ class VerificationAgent(BaseAgent):
                 )
                 saved_to_memory_count += 1
 
-        llm_note = self._run_llm_verification(triaged, model=model)
+        llm_note, token_usage = self._run_llm_verification(
+            triaged, target=target, model=model
+        )
 
         summary = (
             f"Toplam {len(triaged)} bulgu incelendi: "
@@ -274,6 +283,8 @@ class VerificationAgent(BaseAgent):
                 "false_positive_count": false_positive_count,
                 "saved_to_memory_count": saved_to_memory_count,
                 "llm_analysis_used": bool(llm_note),
+                "model_tier": "fast",
+                "total_tokens": token_usage["total_tokens"],
             },
         )
 
@@ -289,5 +300,7 @@ class VerificationAgent(BaseAgent):
                 "false_positive_count": false_positive_count,
                 "saved_to_memory_count": saved_to_memory_count,
                 "llm_verification_summary": llm_note,
+                "model_tier": "fast",
+                "token_usage": token_usage,
             },
         )

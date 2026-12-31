@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -130,11 +132,26 @@ def create_app(
 
     @application.get("/api/status")
     def get_status() -> dict[str, Any]:
+        load_dotenv()
         audit_logger, knowledge_base, registry = _get_services()
         tools = registry.list_tools()
         reports = _list_report_files(reports_path)
         recent_events = audit_logger.get_events(limit=1)
         last_event = recent_events[0].model_dump() if recent_events else None
+
+        default_model = os.getenv("DEFAULT_MODEL", "auto")
+        fast_attr = getattr(llm_client, "fast_model", None) if llm_client is not None else None
+        strong_attr = getattr(llm_client, "strong_model", None) if llm_client is not None else None
+        fast_model = (
+            fast_attr
+            if isinstance(fast_attr, str) and fast_attr
+            else (os.getenv("FAST_MODEL") or default_model)
+        )
+        strong_model = (
+            strong_attr
+            if isinstance(strong_attr, str) and strong_attr
+            else (os.getenv("STRONG_MODEL") or default_model)
+        )
 
         return {
             "status": "ok",
@@ -143,6 +160,11 @@ def create_app(
             "tools": tools,
             "reports_count": len(reports),
             "memory_count": knowledge_base.count_entries(),
+            "models": {
+                "fast_model": fast_model,
+                "strong_model": strong_model,
+            },
+            "total_tokens_logged": audit_logger.get_total_tokens_logged(),
             "last_audit_event": last_event,
         }
 
@@ -164,7 +186,7 @@ def create_app(
                 detail=f"Belirtilen yerel yol bulunamadı: '{target_path_str}'",
             )
 
-        client = llm_client or OmniRouteClient()
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
 
         mode_to_context_key = {
             "scan-code": "scan_path",

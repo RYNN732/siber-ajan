@@ -565,6 +565,51 @@
     .diff-card.new .num { color: #fca5a5; }
     .diff-card.persistent .num { color: #fde68a; }
 
+    .trend-chart {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      min-height: 150px;
+      padding: 16px 12px 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      margin-bottom: 16px;
+    }
+
+    .trend-bar-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-width: 58px;
+      flex: 1;
+    }
+
+    .trend-stack {
+      width: 28px;
+      display: flex;
+      flex-direction: column-reverse;
+      border-radius: 4px 4px 0 0;
+      overflow: hidden;
+      background: rgba(148, 163, 184, 0.12);
+    }
+
+    .trend-seg-high { background: var(--danger); }
+    .trend-seg-med { background: var(--warning); }
+    .trend-seg-low { background: var(--accent); }
+
+    .trend-label {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      margin-top: 6px;
+      text-align: center;
+      max-width: 72px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .auth-overlay {
       position: fixed;
       inset: 0;
@@ -677,6 +722,7 @@
       <button class="tab-btn" data-tab="import" role="tab">Rapor Yükle (Nmap / ZAP)</button>
       <button class="tab-btn" data-tab="chat" role="tab">Uzman Sohbet (CTF &amp; Lab)</button>
       <button class="tab-btn" data-tab="reports" role="tab">Raporlar</button>
+      <button class="tab-btn" data-tab="analytics" role="tab">Trend &amp; Zamanlama</button>
       <button class="tab-btn" data-tab="memory" role="tab">Hafıza Arama</button>
       <button class="tab-btn" data-tab="audit" role="tab">Denetim Kayıtları (Audit Log)</button>
     </nav>
@@ -897,6 +943,103 @@
       </div>
     </section>
 
+    <!-- Tab: Trend & Zamanlama -->
+    <section id="panel-analytics" class="panel">
+      <div class="section-header">
+        <h2>Yönetici Risk Trend Analitiği</h2>
+        <button class="btn-secondary" id="refresh-analytics-btn" type="button">Yenile</button>
+      </div>
+      <div class="diff-cards">
+        <div class="diff-card">
+          <div class="stat-label">Analiz Edilen Rapor</div>
+          <div class="num" id="an-total-reports">0</div>
+        </div>
+        <div class="diff-card">
+          <div class="stat-label">Genel Risk Trendi</div>
+          <div class="num" id="an-trend" style="font-size:1.15rem;">-</div>
+        </div>
+        <div class="diff-card new">
+          <div class="stat-label">Toplam High</div>
+          <div class="num" id="an-high">0</div>
+        </div>
+        <div class="diff-card persistent">
+          <div class="stat-label">Toplam Medium</div>
+          <div class="num" id="an-med">0</div>
+        </div>
+      </div>
+      <div id="trend-chart" class="trend-chart">
+        <p class="muted">Zaman çizelgesi yükleniyor...</p>
+      </div>
+      <h3 style="font-size:0.98rem; margin-bottom:10px; color:#f8fafc;">En Sık Tekrar Eden İlk 5 Kural / CWE</h3>
+      <div class="table-wrap" style="margin-bottom:24px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Kural ID</th>
+              <th>Önem</th>
+              <th>CWE</th>
+              <th>Tekrar Sayısı</th>
+            </tr>
+          </thead>
+          <tbody id="an-top-rules-body">
+            <tr><td colspan="4" class="muted">Veri yükleniyor...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="diff-box">
+        <div class="section-header">
+          <h3 style="font-size:1rem; color:#f8fafc;">Zamanlanmış Otonom Taramalar</h3>
+          <span id="scheduler-status-pill" class="pill pill-info">SCHEDULER</span>
+        </div>
+        <form id="schedule-form" style="margin-bottom:14px;">
+          <div class="form-grid">
+            <div>
+              <label for="sch-name">Zamanlama Adı</label>
+              <input type="text" id="sch-name" placeholder="Örn: Günlük SAST & SCA Taraması" required />
+            </div>
+            <div>
+              <label for="sch-type">Görev Türü</label>
+              <select id="sch-type">
+                <option value="full_audit">Kapsamlı Denetim (full_audit)</option>
+                <option value="sast">Kod Tarama (sast)</option>
+                <option value="sca">Bağımlılık Tarama (sca)</option>
+                <option value="config">Yapılandırma Denetimi (config)</option>
+                <option value="cloud">Bulut / Container (cloud)</option>
+              </select>
+            </div>
+            <div>
+              <label for="sch-target">Hedef Yerel Yol</label>
+              <input type="text" id="sch-target" placeholder="Örn: src" required />
+            </div>
+            <div>
+              <label for="sch-interval">Aralık (Dakika, min 5)</label>
+              <input type="number" id="sch-interval" min="5" max="10080" value="60" required />
+            </div>
+          </div>
+          <button type="submit" class="btn" id="sch-submit-btn">Zamanlama Ekle</button>
+        </form>
+        <div id="schedule-alert" class="alert"></div>
+        <div class="table-wrap" style="margin-top:12px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Ad</th>
+                <th>Tür</th>
+                <th>Hedef</th>
+                <th>Aralık</th>
+                <th>Son Çalışma / Rapor</th>
+                <th>İşlem</th>
+              </tr>
+            </thead>
+            <tbody id="schedules-tbody">
+              <tr><td colspan="6" class="muted">Zamanlama kaydı yok.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- Tab 4: Hafıza Arama -->
     <section id="panel-memory" class="panel">
       <div class="section-header">
@@ -970,6 +1113,10 @@
       });
       if (tabId === "chat") loadChatHistory();
       if (tabId === "reports") loadReports();
+      if (tabId === "analytics") {
+        loadAnalytics();
+        loadSchedules();
+      }
       if (tabId === "memory") loadMemory();
       if (tabId === "audit") loadAudit();
     }
@@ -1510,6 +1657,174 @@
         btn.disabled = false;
         btn.textContent = "Metodolojileri Yükle (Seed KB)";
       }
+    });
+
+    async function loadAnalytics() {
+      const chartEl = document.getElementById("trend-chart");
+      const rulesBody = document.getElementById("an-top-rules-body");
+      try {
+        const res = await fetch("/api/analytics/summary");
+        const data = await res.json();
+        if (!res.ok) {
+          chartEl.innerHTML = `<p class="muted">Analitik yüklenemedi: ${escapeHtml(data.detail || "")}</p>`;
+          return;
+        }
+        document.getElementById("an-total-reports").textContent = data.total_reports ?? 0;
+        const trendLabels = {
+          improved: "İyileşti (Improved)",
+          regressed: "Geriledi (Regressed)",
+          stable: "Stabil (Stable)",
+        };
+        document.getElementById("an-trend").textContent = trendLabels[data.trend] || data.trend;
+        const tf = data.total_findings || {};
+        document.getElementById("an-high").textContent = tf.high ?? 0;
+        document.getElementById("an-med").textContent = tf.medium ?? 0;
+
+        const timeline = data.timeline || [];
+        if (timeline.length === 0) {
+          chartEl.innerHTML = '<p class="muted">Trend grafiği için henüz kayıtlı rapor bulunmuyor.</p>';
+        } else {
+          const maxTotal = Math.max(1, ...timeline.map((p) => p.total || 0));
+          chartEl.innerHTML = timeline
+            .map((pt) => {
+              const hPx = Math.round(((pt.high || 0) / maxTotal) * 96);
+              const mPx = Math.round(((pt.medium || 0) / maxTotal) * 96);
+              const lPx = Math.round(((pt.low || 0) / maxTotal) * 96);
+              const title = `${pt.filename} (${pt.date}) — H:${pt.high} M:${pt.medium} L:${pt.low}`;
+              return (
+                `<div class="trend-bar-col" title="${escapeHtml(title)}">` +
+                `<div style="font-size:0.72rem; color:var(--text-muted); margin-bottom:4px;">${pt.total}</div>` +
+                `<div class="trend-stack" style="min-height:6px;">` +
+                (lPx > 0 ? `<div class="trend-seg-low" style="height:${lPx}px;"></div>` : "") +
+                (mPx > 0 ? `<div class="trend-seg-med" style="height:${mPx}px;"></div>` : "") +
+                (hPx > 0 ? `<div class="trend-seg-high" style="height:${hPx}px;"></div>` : "") +
+                `</div>` +
+                `<div class="trend-label">${escapeHtml(pt.date.slice(5))}</div>` +
+                `</div>`
+              );
+            })
+            .join("");
+        }
+
+        const topRules = data.top_rules || [];
+        if (topRules.length === 0) {
+          rulesBody.innerHTML = '<tr><td colspan="4" class="muted">Tekrar eden kural kaydı yok.</td></tr>';
+        } else {
+          rulesBody.innerHTML = topRules
+            .map(
+              (r) =>
+                `<tr>` +
+                `<td><code>${escapeHtml(r.rule_id)}</code></td>` +
+                `<td>${escapeHtml(String(r.severity || "").toUpperCase())}</td>` +
+                `<td>${escapeHtml(r.cwe || "-")}</td>` +
+                `<td><strong>${r.count}</strong></td>` +
+                `</tr>`
+            )
+            .join("");
+        }
+      } catch (err) {
+        chartEl.innerHTML = `<p class="muted">Hata: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    async function loadSchedules() {
+      const tbody = document.getElementById("schedules-tbody");
+      const pill = document.getElementById("scheduler-status-pill");
+      try {
+        const res = await fetch("/api/schedules");
+        const data = await res.json();
+        if (!res.ok) {
+          tbody.innerHTML = `<tr><td colspan="6" class="muted">Yüklenemedi: ${escapeHtml(data.detail || "")}</td></tr>`;
+          return;
+        }
+        if (pill) {
+          pill.className = data.scheduler_enabled ? "pill pill-ok" : "pill pill-warn";
+          pill.textContent = data.scheduler_enabled ? "SCHEDULER AKTİF" : "SCHEDULER PASİF (MANUEL TETİKLEME)";
+        }
+        const items = data.schedules || [];
+        if (items.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="muted">Henüz tanımlı zamanlama yok.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = items
+          .map(
+            (s) =>
+              `<tr>` +
+              `<td>${escapeHtml(s.name)}</td>` +
+              `<td><code>${escapeHtml(s.task_type)}</code></td>` +
+              `<td>${escapeHtml(s.target_path)}</td>` +
+              `<td>${s.interval_minutes} dk</td>` +
+              `<td>${escapeHtml(s.last_report_name || s.last_run_at || "-")}</td>` +
+              `<td style="white-space:nowrap;">` +
+              `<button type="button" class="btn-secondary sch-trigger-btn" data-id="${escapeHtml(s.schedule_id)}">Tetikle</button> ` +
+              `<button type="button" class="btn-secondary sch-del-btn" data-id="${escapeHtml(s.schedule_id)}" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;">Sil</button>` +
+              `</td>` +
+              `</tr>`
+          )
+          .join("");
+
+        tbody.querySelectorAll(".sch-trigger-btn").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const alertBox = document.getElementById("schedule-alert");
+            const r = await fetch(`/api/schedules/${encodeURIComponent(btn.dataset.id)}/trigger`, { method: "POST" });
+            const d = await r.json();
+            alertBox.className = r.ok ? "alert show success" : "alert show error";
+            alertBox.textContent = r.ok
+              ? `Görev kuyruğa alındı (${d.job && d.job.job_id ? d.job.job_id : "OK"}).`
+              : `Hata: ${d.detail || "Tetiklenemedi."}`;
+            if (r.ok) loadSchedules();
+          });
+        });
+
+        tbody.querySelectorAll(".sch-del-btn").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const alertBox = document.getElementById("schedule-alert");
+            const r = await fetch(`/api/schedules/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
+            const d = await r.json();
+            alertBox.className = r.ok ? "alert show success" : "alert show error";
+            alertBox.textContent = r.ok ? "Zamanlama silindi." : `Hata: ${d.detail || "Silinemedi."}`;
+            if (r.ok) loadSchedules();
+          });
+        });
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted">Hata: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    document.getElementById("schedule-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const alertBox = document.getElementById("schedule-alert");
+      const payload = {
+        name: document.getElementById("sch-name").value.trim(),
+        task_type: document.getElementById("sch-type").value,
+        target_path: document.getElementById("sch-target").value.trim(),
+        interval_minutes: parseInt(document.getElementById("sch-interval").value, 10) || 60,
+        enabled: true,
+      };
+      try {
+        const res = await fetch("/api/schedules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        alertBox.className = res.ok ? "alert show success" : "alert show error";
+        alertBox.textContent = res.ok
+          ? `Zamanlama oluşturuldu: ${data.name} (${data.schedule_id})`
+          : `Hata: ${data.detail || "Oluşturulamadı."}`;
+        if (res.ok) {
+          document.getElementById("sch-name").value = "";
+          loadSchedules();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      }
+    });
+
+    document.getElementById("refresh-analytics-btn").addEventListener("click", () => {
+      loadAnalytics();
+      loadSchedules();
     });
 
     document.getElementById("refresh-chat-btn").addEventListener("click", () => loadChatHistory());

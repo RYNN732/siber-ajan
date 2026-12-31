@@ -34,7 +34,9 @@ from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.notifier import WebhookNotifier
+from src.core.scheduler import MIN_INTERVAL_MINUTES, ScanScheduler, ScheduleRecord
 from src.core.security_guard import SecurityGuard, SecurityGuardError
+from src.reporting.analytics import SecurityAnalytics
 from src.reporting.diff_engine import ReportDiffEngine
 from src.reporting.pdf_exporter import PdfReportExporter
 from src.reporting.sarif_exporter import SarifReportExporter
@@ -148,6 +150,16 @@ class LoginRequest(BaseModel):
 
     username: str = Field(..., min_length=1, max_length=128)
     password: str = Field(..., min_length=1, max_length=256)
+
+
+class CreateScheduleRequest(BaseModel):
+    """Payload for POST /api/schedules (admin only)."""
+
+    name: str = Field(..., min_length=1, max_length=120)
+    task_type: str = Field(..., min_length=1, max_length=40)
+    target_path: str = Field(..., min_length=1, max_length=500)
+    interval_minutes: int = Field(default=60, ge=MIN_INTERVAL_MINUTES, le=10080)
+    enabled: bool = True
 
 _LOCAL_PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\[^\s\"'<>|]+|/(?:home|Users|var|etc|tmp|opt|usr|root)/[^\s\"'<>|]+)"
@@ -309,10 +321,12 @@ def create_app(
     memory_db: str | Path = "logs/memory.db",
     chat_db: str | Path | None = None,
     jobs_db: str | Path | None = None,
+    schedules_db: str | Path | None = None,
     llm_client: OmniRouteClient | None = None,
     max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
     auth_manager: AuthManager | None = None,
     webhook_notifier: WebhookNotifier | None = None,
+    scheduler_enabled: bool | None = None,
     rate_limit_enabled: bool | None = None,
     rate_limit_general: int | None = None,
     rate_limit_heavy: int | None = None,
@@ -325,6 +339,9 @@ def create_app(
     memory_path = Path(memory_db)
     chat_path = Path(chat_db) if chat_db is not None else (audit_path.parent / "chat_history.db")
     jobs_path = Path(jobs_db) if jobs_db is not None else (audit_path.parent / "jobs.db")
+    schedules_path = (
+        Path(schedules_db) if schedules_db is not None else (audit_path.parent / "schedules.db")
+    )
 
     active_auth = auth_manager if auth_manager is not None else AuthManager(load_env=True)
     active_notifier = (
@@ -336,6 +353,15 @@ def create_app(
         db_path=jobs_path,
         audit_logger=AuditLogger(db_path=audit_path),
         max_workers=2,
+    )
+    scheduler = ScanScheduler(
+        db_path=schedules_path,
+        job_manager=job_manager,
+        audit_logger=AuditLogger(db_path=audit_path),
+        notifier=active_notifier,
+        reports_dir=reports_path,
+        enabled=scheduler_enabled,
+        load_env=True,
     )
     rate_limiter = _SlidingWindowRateLimiter(
         enabled=(
@@ -925,6 +951,73 @@ def create_app(
         if record is None:
             raise HTTPException(status_code=404, detail="Görev bulunamadı.")
         return record.model_dump()
+
+    def _execute_schedule_record(schedule: ScheduleRecord) -> dict[str, Any]:
+        req = RunAnalysisRequest(
+            mode=schedule.task_type,  # type: ignore[arg-type]
+            path=schedule.target_path,
+            multi_agent=True,
+            export_json=False,
+            task=f"Zamanlanmış Tarama: {schedule.name}",
+        )
+        return _execute_analysis_request(req)
+
+    if scheduler.enabled:
+        scheduler.start(_execute_schedule_record)
+
+    @application.get("/api/schedules")
+    def list_schedules(limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+        items = scheduler.list_schedules(limit=limit)
+        return {
+            "scheduler_enabled": scheduler.enabled,
+            "count": len(items),
+            "schedules": [item.model_dump() for item in items],
+        }
+
+    @application.post("/api/schedules", status_code=201)
+    def create_schedule(payload: CreateScheduleRequest) -> dict[str, Any]:
+        try:
+            record = scheduler.create_schedule(
+                name=payload.name,
+                task_type=payload.task_type,
+                target_path=payload.target_path,
+                interval_minutes=payload.interval_minutes,
+                enabled=payload.enabled,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return record.model_dump()
+
+    @application.delete("/api/schedules/{schedule_id}")
+    def delete_schedule(schedule_id: str) -> dict[str, Any]:
+        deleted = scheduler.delete_schedule(schedule_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Zamanlama kaydı bulunamadı.")
+        return {"status": "DELETED", "schedule_id": schedule_id}
+
+    @application.post("/api/schedules/{schedule_id}/trigger", status_code=202)
+    def trigger_schedule(schedule_id: str) -> dict[str, Any]:
+        try:
+            updated_schedule, job = scheduler.trigger_schedule(
+                schedule_id,
+                execute_fn=_execute_schedule_record,
+                notifier=active_notifier,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "status": "TRIGGERED",
+            "schedule": updated_schedule.model_dump(),
+            "job": job.model_dump(),
+        }
+
+    @application.get("/api/analytics/summary")
+    def get_analytics_summary() -> dict[str, Any]:
+        analytics = SecurityAnalytics(
+            reports_dir=reports_path,
+            security_guard=SecurityGuard(),
+        )
+        return analytics.get_summary()
 
     @application.get("/api/reports")
     def list_reports() -> dict[str, Any]:

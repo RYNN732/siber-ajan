@@ -109,7 +109,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
     if norm_path in {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/logout"}:
         return True
 
-    # Viewer: read-only access to reports, diff, memory, audit, jobs, and system status
+    # Viewer: read-only access to reports, diff, memory, audit, jobs, schedules, analytics, and status
     viewer_allowed = norm_method == "GET" and (
         norm_path == "/api/status"
         or norm_path == "/api/reports"
@@ -120,6 +120,9 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
         or norm_path.startswith("/api/audit/")
         or norm_path == "/api/jobs"
         or norm_path.startswith("/api/jobs/")
+        or norm_path == "/api/schedules"
+        or norm_path.startswith("/api/schedules/")
+        or norm_path == "/api/analytics/summary"
     )
     if viewer_allowed:
         return True
@@ -127,15 +130,22 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
     if norm_role == "viewer":
         return False
 
-    # Analyst: viewer permissions + running analyses, async jobs, importing reports, and advisor chat
+    # Analyst: viewer permissions + running analyses, async jobs, schedule trigger, import, and chat
     if norm_role == "analyst":
-        if norm_method == "POST" and norm_path in {
-            "/api/run",
-            "/api/jobs/run",
-            "/api/analyze",
-            "/api/reports/import",
-            "/api/chat",
-        }:
+        if norm_method == "POST" and (
+            norm_path
+            in {
+                "/api/run",
+                "/api/jobs/run",
+                "/api/analyze",
+                "/api/reports/import",
+                "/api/chat",
+            }
+            or (
+                norm_path.startswith("/api/schedules/")
+                and norm_path.endswith("/trigger")
+            )
+        ):
             return True
         if norm_method == "GET" and norm_path.startswith("/api/chat"):
             return True

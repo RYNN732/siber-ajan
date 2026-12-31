@@ -21,6 +21,7 @@ from src.core.kb_seeder import (
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase, MemoryEntry
 from src.core.notifier import SSRFBlockedError, WebhookNotifier
+from src.core.scheduler import ScanScheduler, ScheduleRecord
 from src.core.scope import ScopeGuard, ScopeViolationError
 from src.core.security_guard import (
     PROMPT_INJECTION_GUARD_RULE,
@@ -44,6 +45,8 @@ __all__ = [
     "PROMPT_INJECTION_GUARD_RULE",
     "SESSION_COOKIE_NAME",
     "SSRFBlockedError",
+    "ScanScheduler",
+    "ScheduleRecord",
     "ScopeGuard",
     "ScopeViolationError",
     "SecurityGuard",

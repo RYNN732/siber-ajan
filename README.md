@@ -1,0 +1,134 @@
+# Siber Ajan v2.0 — Modüler Otonom Siber Güvenlik ve Denetim Platformu
+
+Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisine sahip savunma ve güvenlik değerlendirme platformu. Kaynak kodu statik analizi (SAST), çevrimdışı bağımlılık/tedarik zinciri denetimi (SCA & SBOM), yapılandırma/bulut/işletim sistemi sertleştirme, dijital adli analiz, Nmap/OWASP ZAP pasif rapor önceliklendirme, RAG destekli uzman danışman ve kurumsal Türkçe PDF raporlama yeteneklerini tek bir yerel yönetim panelinde ve CLI arayüzünde birleştirir.
+
+---
+
+## Mimari Özet
+
+### 1. Çoklu Ajan Orkestrasyonu (`src/agents/`)
+- **`OrchestratorAgent`:** Gelen göreve göre yalnızca ilgili uzman ajanları seçer, geçmiş hedef bulgularını hafızadan (`KnowledgeBase`) bağlama enjekte eder ve **`Uzman Ajan(lar)` -> `VerificationAgent` -> `ReportingAgent`** zincirini uçtan uca yürütür.
+- **Uzman Ajanlar:**
+  - `SourceCodeAnalysisAgent` — Çoklu dil SAST taraması.
+  - `DefensiveAnalysisAgent` — Yapılandırma (`Dockerfile`, `sshd_config`, `.env`), Bulut/Container (AWS IAM, Docker Compose, Kubernetes), Pasif Rapor (SARIF/JSON/Log) ve çevrimdışı SCA taraması.
+  - `OSSecurityAgent` — Linux & Windows işletim sistemi sertleştirme denetimi.
+  - `DependencySupplyChainAgent` — Manifest denetimi ve CycloneDX benzeri yerel SBOM üretimi.
+  - `DigitalForensicsAgent` — Salt okunur hash (MD5/SHA-1/SHA-256), magic-byte uzantı uyuşmazlığı, Shannon entropi ve IOC çıkarımı.
+  - `SecurityAdvisorAgent` — Yerel RAG destekli teknik danışmanlık ve oturum geçmişi (`ChatHistoryStore`).
+- **`VerificationAgent` (`FAST_MODEL`):** Yanlış pozitifleri (test dosyaları, şablon değerler, yorum satırları) ayıklar; doğrulanan bulguları `trust_score=0.9` ile bilgi tabanına kaydeder.
+- **`ReportingAgent` (`STRONG_MODEL`):** Yönetici özeti, risk dağılımı, geçmiş bulgularla karşılaştırma ve somut çözüm önerileri içeren Türkçe Markdown + isteğe bağlı JSON raporları üretir.
+
+### 2. Yerel Hafıza & RAG Bilgi Tabanı (`src/core/memory.py`, `knowledge_base/`)
+- SQLite + FTS5 tabanlı kalıcı bilgi tabanı (`logs/memory.db`) güven skoru (`min_trust`) filtrelemesi ve bulgu tekilleştirme (deduplication) sağlar.
+- `knowledge_base/` dizinindeki metodoloji dokümanları (Web keşfi, Linux/Windows yetki yükseltme, ağ servis triage, SAST/bulut/adli analiz kontrol listeleri) idempotent olarak bilgi tabanına işlenir (`--seed-kb` veya Web Panel).
+
+### 3. Çoklu Dil SAST & Çevrimdışı SCA Motoru (`src/tools/`)
+- **SAST (`code_scanner.py`):** Python (AST tabanlı `eval`/`exec`, `shell=True`, `os.popen`, dinamik SQLi, `pickle.loads`, `yaml.load`, Flask `debug=True`), JavaScript/TypeScript (`eval`, `new Function`, DOM XSS, `child_process.exec`, güvensiz CORS), PHP (SQLi, komut enjeksiyonu, `unserialize`, LFI/RFI) ve C# (`SqlCommand` birleştirme, `Process.Start`, SSL doğrulama atlatma, gömülü connection string) + genel secret/API key tespiti. Hem klasör hem tek dosya taramasını destekler.
+- **Çevrimdışı SCA (`dependency_scanner.py`):** Dış ağa çıkmadan `requirements.txt` ve `package.json` dosyalarındaki sabitlenmemiş sürümleri ve bilinen yüksek riskli eski kütüphane sürümlerini CVE/CWE referanslarıyla raporlar.
+
+### 4. Nmap XML & OWASP ZAP JSON Rapor İçe Aktarıcı (`src/tools/report_importer.py`)
+- Dış araçlardan alınan `.xml` (Nmap) ve `.json` (OWASP ZAP) çıktılarını güvenli şekilde ayrıştırır, açık port/servis/NSE bulgularını ve CWE eşlemeli ZAP uyarılarını tekilleştirerek `VerificationAgent` + `SecurityAdvisorAgent` akışına besler.
+
+### 5. Kurumsal PDF Rapor Üretici (`src/reporting/pdf_exporter.py`)
+- Saf Python (`fpdf2`) tabanlı PDF motoru, sistem TrueType fontlarını (Türkçe karakter desteği: `ğ, ü, ş, ı, İ, ö, ç`) kullanarak kapak başlığı, tarih/hedef özeti, High/Medium/Low risk dağılım kartları ve bulgu tabloları üretir.
+
+---
+
+## Güvenlik Kalkanları (Defense-in-Depth)
+
+| Kalkan | Uygulama |
+| --- | --- |
+| **Kapsam Kilidi (`ALLOWED_TARGETS`)** | `ScopeGuard` ve `SecurityGuard`, yalnızca `.env` içinde izin verilen IP/CIDR/domain hedeflerini kabul eder; kapsam dışı tüm hedefleri engeller ve `AuditLogger`'a `BLOCKED` olarak yazar. |
+| **Indirect Prompt Injection İzolasyonu** | Dışarıdan yüklenen raporlar, loglar ve araç çıktıları LLM'e iletilmeden önce `<untrusted_report_data>...</untrusted_report_data>` bloklarıyla sarılır; içindeki gömülü kapanış etiketleri nötralize edilir. |
+| **Otomatik Secret Maskeleme** | API anahtarları (`sk-...`, `AKIA...`, `ghp_...`), Bearer/JWT token'lar, parolalar ve `.env` değerleri loglara, LLM'e ve PDF çıktısına gitmeden önce `***REDACTED***` olarak maskelenir. |
+| **XXE & Boyut Koruması** | XML ayrıştırıcı `<!DOCTYPE`, `<!ENTITY` ve `SYSTEM`/`PUBLIC` varlık tanımlarını reddeder; yükleme ve HTTP istek gövdesi boyut sınırlarını (10 MB / 12 MB) uygular. |
+| **Path Traversal Koruması** | `/api/reports/{filename}`, `/download` ve `/pdf` uç noktaları `_safe_resolve_report()` ile yalnızca `reports/` dizini içindeki geçerli dosyalara erişime izin verir. |
+| **Web Paneli Öz-Güvenlik Sertleştirmesi** | Sunucu yalnızca `127.0.0.1` üzerinde dinler. Host Header doğrulaması (DNS Rebinding koruması, sahte Host -> `403`), zorunlu güvenlik başlıkları (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`) ve stack trace / yerel yol sızdırmayan hata yönetimi uygulanır. |
+
+---
+
+## Kurulum
+
+### Gereksinimler
+- Python **3.11+**
+- (İsteğe bağlı) OmniRoute veya OpenAI-uyumlu yerel/uzak LLM sunucusu
+
+### Adım Adım Kurulum (Windows PowerShell)
+
+```powershell
+# 1. Sanal ortam oluşturun
+python -m venv .venv
+
+# 2. Sabitlenmiş bağımlılıkları kurun
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 3. Ortam yapılandırma dosyasını oluşturun
+Copy-Item .env.example .env
+# .env dosyasını açıp OMNIROUTE_BASE_URL, OMNIROUTE_API_KEY ve ALLOWED_TARGETS değerlerini düzenleyin.
+```
+
+---
+
+## Çalıştırma
+
+### 1. Yerel Yönetim Paneli (`127.0.0.1:8000`)
+
+```powershell
+.\.venv\Scripts\python.exe src\main.py --web --port 8000
+```
+
+Tarayıcıdan `http://127.0.0.1:8000` adresini açın. Panel üzerinden:
+- **Yeni Analiz Başlat:** Full Audit (Tek Tık Kapsamlı Denetim), SAST, Yapılandırma, Bulut/K8s, İşletim Sistemi, Bağımlılık/SBOM veya Adli Analiz başlatabilir, sonuçları **PDF İndir** ile kurumsal PDF olarak alabilirsiniz.
+- **Rapor Yükle (Nmap / ZAP):** `.xml` veya `.json` tarama çıktısını yükleyip risk öncelikli değerlendirme ve PDF raporu üretebilirsiniz.
+- **Uzman Danışman:** Yerel RAG bilgi tabanı destekli teknik sohbet yürütebilirsiniz.
+- **Raporlar / Hafıza Arama / Denetim Kayıtları:** Tüm geçmiş raporları inceleyebilir, PDF/MD/JSON indirebilir ve SQLite audit loglarını izleyebilirsiniz.
+
+### 2. CLI Kullanım Örnekleri
+
+```powershell
+# Kapsamlı Tek Tık Denetim (Full Audit + JSON & Markdown Rapor)
+.\.venv\Scripts\python.exe src\main.py --full-audit .\src --export-json
+
+# Çoklu Ajan Kaynak Kodu SAST Taraması
+.\.venv\Scripts\python.exe src\main.py --scan-code .\src --multi-agent
+
+# Yapılandırma / Bulut / OS / Bağımlılık / Adli Analiz
+.\.venv\Scripts\python.exe src\main.py --audit-config .\Dockerfile --multi-agent
+.\.venv\Scripts\python.exe src\main.py --audit-cloud .\infra --multi-agent
+.\.venv\Scripts\python.exe src\main.py --audit-os .\configs --multi-agent
+.\.venv\Scripts\python.exe src\main.py --audit-deps .\requirements.txt --multi-agent
+.\.venv\Scripts\python.exe src\main.py --forensics .\sample.bin --multi-agent
+
+# Bilgi Tabanını Metodolojilerle Besleme ve Arama
+.\.venv\Scripts\python.exe src\main.py --seed-kb
+.\.venv\Scripts\python.exe src\main.py --memory-search "SQL Injection"
+
+# Uzman Danışman CLI Sorgusu
+.\.venv\Scripts\python.exe src\main.py --ask "Nmap 445/tcp SMB açık port triage adımları nelerdir?"
+```
+
+### 3. Testleri Çalıştırma
+
+```powershell
+.\.venv\Scripts\pytest.exe tests -v
+```
+
+---
+
+## Proje Dizin Yapısı
+
+```text
+siber-ajan/
+├── .env.example                 # Ortam değişkeni şablonu (gerçek anahtar içermez)
+├── .gitignore                   # .env, .venv/, logs/, reports/, *.db hariç tutulur
+├── requirements.txt             # Sabitlenmiş Python bağımlılık sürümleri
+├── knowledge_base/              # RAG metodoloji ve triage dokümanları (.md)
+├── src/
+│   ├── main.py                  # CLI giriş noktası ve --web başlatıcı
+│   ├── core/                    # ScopeGuard, SecurityGuard, AuditLogger, KnowledgeBase, OmniRouteClient
+│   ├── tools/                   # SAST, Offline SCA, SBOM, Config, Cloud, OS, Forensics, Nmap/ZAP Importer
+│   ├── agents/                  # Orchestrator, Verification, Reporting, Advisor ve uzman ajanlar
+│   ├── reporting/               # Kurumsal Türkçe PDF rapor üretici (fpdf2)
+│   └── web/                     # Sertleştirilmiş FastAPI uygulaması ve koyu tema tek sayfa panel
+└── tests/                       # Birim, entegrasyon ve güvenlik sertleştirme pytest paketi
+```

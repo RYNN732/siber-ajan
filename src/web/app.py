@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
 from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from src.agents.advisor_agent import SecurityAdvisorAgent
@@ -35,6 +36,61 @@ from src.tools.report_parser import PassiveReportParser
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
+
+SECURITY_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+}
+ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
+MAX_REQUEST_BODY_BYTES: int = 12 * 1024 * 1024  # 12 MB (supports up to 10 MB XML/JSON + JSON envelope)
+
+_LOCAL_PATH_RE = re.compile(
+    r"(?:[A-Za-z]:\\[^\s\"'<>|]+|/(?:home|Users|var|etc|tmp|opt|usr|root)/[^\s\"'<>|]+)"
+)
+_TRACEBACK_RE = re.compile(r"Traceback \(most recent call last\):.*", re.DOTALL)
+
+
+def _extract_host_without_port(raw_host: str) -> str | None:
+    """Parse an HTTP Host header strictly and return normalized lowercase host without port."""
+    host = raw_host.strip()
+    if not host or any(ch in host for ch in (" ", "\t", "\r", "\n", ",", "/", "\\", "@")):
+        return None
+
+    # Bracketed IPv6 host, e.g. [::1] or [::1]:8000
+    if host.startswith("["):
+        end_idx = host.find("]")
+        if end_idx == -1:
+            return None
+        ipv6_host = host[: end_idx + 1].lower()
+        rest = host[end_idx + 1 :]
+        if not rest:
+            return ipv6_host
+        if rest.startswith(":") and rest[1:].isdigit():
+            port = int(rest[1:])
+            return ipv6_host if 1 <= port <= 65535 else None
+        return None
+
+    if ":" in host:
+        hostname, port_str = host.rsplit(":", 1)
+        if not hostname or not port_str.isdigit():
+            return None
+        port = int(port_str)
+        if not (1 <= port <= 65535):
+            return None
+        return hostname.lower()
+
+    return host.lower()
+
+
+def _sanitize_error_detail(detail: Any) -> str:
+    """Strip stack traces, local filesystem paths, and secrets from HTTP error messages."""
+    text = str(detail) if detail is not None else "İstek işlenirken hata oluştu."
+    text = _TRACEBACK_RE.sub("", text).strip()
+    text = _LOCAL_PATH_RE.sub("[redacted-path]", text)
+    text = SecurityGuard(env_file=None).redact_secrets(text)
+    return text or "İstek işlenirken hata oluştu."
 
 
 class RunAnalysisRequest(BaseModel):
@@ -150,6 +206,7 @@ def create_app(
     memory_db: str | Path = "logs/memory.db",
     chat_db: str | Path | None = None,
     llm_client: OmniRouteClient | None = None,
+    max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
 ) -> FastAPI:
     """Create a configured FastAPI application instance."""
     reports_path = Path(reports_dir)
@@ -160,7 +217,7 @@ def create_app(
     application = FastAPI(
         title="Siber Ajan - Yerel Yönetim Paneli",
         description="Modüler otonom savunma güvenliği ajanı için yerel (127.0.0.1) yönetim arayüzü.",
-        version="0.15.0",
+        version="2.0.0",
     )
 
     def _get_services() -> tuple[AuditLogger, KnowledgeBase, ToolRegistry]:
@@ -168,6 +225,117 @@ def create_app(
         knowledge_base = KnowledgeBase(db_path=memory_path)
         registry = _build_registry(audit_logger)
         return audit_logger, knowledge_base, registry
+
+    @application.middleware("http")
+    async def security_hardening_middleware(request: Request, call_next: Any) -> Response:
+        # 1. Host Header validation (DNS Rebinding protection)
+        raw_host = request.headers.get("host", "")
+        parsed_host = _extract_host_without_port(raw_host)
+        is_in_memory_testclient = (
+            request.client is not None and request.client.host == "testclient"
+        )
+        host_allowed = (
+            parsed_host in ALLOWED_LOCAL_HOSTS
+            or (parsed_host == "testserver" and is_in_memory_testclient)
+        )
+        if not host_allowed:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "Geçersiz Host başlığı reddedildi (DNS Rebinding koruması)."
+                },
+                headers=SECURITY_HEADERS,
+            )
+
+        # 2. Request / Upload body size limit enforcement
+        content_length_raw = request.headers.get("content-length")
+        if content_length_raw is not None:
+            if not content_length_raw.strip().isdigit():
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "Geçersiz Content-Length başlığı."},
+                    headers=SECURITY_HEADERS,
+                )
+            if int(content_length_raw.strip()) > max_request_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": (
+                            f"İstek gövdesi maksimum boyut sınırını "
+                            f"({max_request_bytes} bayt) aşıyor."
+                        )
+                    },
+                    headers=SECURITY_HEADERS,
+                )
+        elif request.method in {"POST", "PUT", "PATCH"}:
+            body = await request.body()
+            if len(body) > max_request_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": (
+                            f"İstek gövdesi maksimum boyut sınırını "
+                            f"({max_request_bytes} bayt) aşıyor."
+                        )
+                    },
+                    headers=SECURITY_HEADERS,
+                )
+
+        # 3. Execute downstream route with safe error boundary & mandatory security headers
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            try:
+                audit_logger, _, _ = _get_services()
+                audit_logger.log_event(
+                    agent_name="web_dashboard",
+                    action="unhandled_exception",
+                    target=request.url.path,
+                    status="FAILED",
+                    details={"error_type": type(exc).__name__},
+                )
+            except Exception:
+                pass
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "Sunucu tarafında beklenmeyen bir hata oluştu."},
+                headers=SECURITY_HEADERS,
+            )
+
+        for header_name, header_value in SECURITY_HEADERS.items():
+            response.headers[header_name] = header_value
+        return response
+
+    @application.exception_handler(HTTPException)
+    async def sanitized_http_exception_handler(
+        request: Request, exc: HTTPException
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": _sanitize_error_detail(exc.detail)},
+            headers=SECURITY_HEADERS,
+        )
+
+    @application.exception_handler(Exception)
+    async def sanitized_unhandled_exception_handler(
+        request: Request, exc: Exception
+    ) -> JSONResponse:
+        try:
+            audit_logger, _, _ = _get_services()
+            audit_logger.log_event(
+                agent_name="web_dashboard",
+                action="unhandled_exception",
+                target=request.url.path,
+                status="FAILED",
+                details={"error_type": type(exc).__name__},
+            )
+        except Exception:
+            pass
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Sunucu tarafında beklenmeyen bir hata oluştu."},
+            headers=SECURITY_HEADERS,
+        )
 
     def _get_chat_store() -> ChatHistoryStore:
         return ChatHistoryStore(db_path=chat_path)
@@ -232,7 +400,7 @@ def create_app(
             )
             raise HTTPException(
                 status_code=400,
-                detail=f"Belirtilen yerel yol bulunamadı: '{target_path_str}'",
+                detail="Belirtilen yerel yol bulunamadı.",
             )
 
         client = llm_client or OmniRouteClient(audit_logger=audit_logger)

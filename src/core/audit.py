@@ -97,30 +97,18 @@ class AuditLogger:
         status: str | None = None,
     ) -> list[AuditEvent]:
         """Query recorded audit events ordered from newest to oldest."""
-        clauses: list[str] = []
-        params: list[Any] = []
-
-        if target is not None:
-            clauses.append("target = ?")
-            params.append(target)
-        if status is not None:
-            clauses.append("status = ?")
-            params.append(status)
-
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(limit)
-
         conn = self._connect()
         try:
             rows = conn.execute(
-                f"""
+                """
                 SELECT id, timestamp, agent_name, action, target, status, details
                 FROM audit_logs
-                {where_sql}
+                WHERE (? IS NULL OR target = ?)
+                  AND (? IS NULL OR status = ?)
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                params,
+                (target, target, status, status, limit),
             ).fetchall()
             return [AuditEvent(**dict(row)) for row in rows]
         finally:

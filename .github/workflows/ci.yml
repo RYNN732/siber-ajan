@@ -1,0 +1,90 @@
+name: CI Security Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-self-audit:
+    name: Pytest & Self-Audit (SAST + SCA)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install pinned dependencies
+        run: python -m pip install --no-cache-dir -r requirements.txt
+
+      - name: Run full pytest suite
+        run: pytest tests -v
+
+      - name: Run Self-Audit Gate (SAST + Offline SCA + Container Config)
+        run: |
+          python - <<'EOF'
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          from src.agents.verification_agent import VerificationAgent
+          from src.core.audit import AuditLogger
+          from src.tools.cloud_auditor import CloudContainerAuditor
+          from src.tools.code_scanner import CodeSecurityScanner
+          from src.tools.config_auditor import ConfigHardeningAuditor
+          from src.tools.dependency_scanner import DependencyVulnerabilityScanner
+
+          tmp_db = Path(tempfile.mkdtemp()) / "ci_audit.db"
+          audit_logger = AuditLogger(db_path=tmp_db)
+          verifier = VerificationAgent(llm_client=None, audit_logger=audit_logger, use_llm=False)
+
+          checks = [
+              ("SAST(src)", CodeSecurityScanner(audit_logger=audit_logger).run("src")),
+              ("SCA(requirements.txt)", DependencyVulnerabilityScanner(audit_logger=audit_logger).run("requirements.txt")),
+              ("Config(Dockerfile)", ConfigHardeningAuditor(audit_logger=audit_logger).run("Dockerfile")),
+              ("Cloud(docker-compose.yml)", CloudContainerAuditor(audit_logger=audit_logger).run("docker-compose.yml")),
+          ]
+
+          blocking = []
+          for label, res in checks:
+              if not res.success:
+                  blocking.append(f"{label}: tool failed ({res.error})")
+                  continue
+              verified = verifier.execute({"target": label, "findings": res.findings})
+              for finding in verified.findings:
+                  if finding.get("verified") and str(finding.get("severity", "")).lower() in {"high", "medium"}:
+                      blocking.append(f"{label} -> {finding.get('rule_id')} ({finding.get('severity')})")
+
+          if blocking:
+              print("Self-Audit FAILED with High/Medium findings:", file=sys.stderr)
+              for item in blocking:
+                  print(f" - {item}", file=sys.stderr)
+              sys.exit(1)
+
+          print("Self-Audit PASSED: 0 High/Medium findings.")
+          EOF
+
+  docker-build-verify:
+    name: Docker Build Verification
+    needs: test-and-self-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify hardened Dockerfile build
+        run: docker build --no-cache -t siber-ajan:ci .

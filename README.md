@@ -29,8 +29,15 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisin
 ### 4. Nmap XML & OWASP ZAP JSON Rapor İçe Aktarıcı (`src/tools/report_importer.py`)
 - Dış araçlardan alınan `.xml` (Nmap) ve `.json` (OWASP ZAP) çıktılarını güvenli şekilde ayrıştırır, açık port/servis/NSE bulgularını ve CWE eşlemeli ZAP uyarılarını tekilleştirerek `VerificationAgent` + `SecurityAdvisorAgent` akışına besler.
 
-### 5. Kurumsal PDF Rapor Üretici (`src/reporting/pdf_exporter.py`)
-- Saf Python (`fpdf2`) tabanlı PDF motoru, sistem TrueType fontlarını (Türkçe karakter desteği: `ğ, ü, ş, ı, İ, ö, ç`) kullanarak kapak başlığı, tarih/hedef özeti, High/Medium/Low risk dağılım kartları ve bulgu tabloları üretir.
+### 5. Kurumsal PDF & SARIF 2.1.0 Rapor Üreticileri (`src/reporting/`)
+- **Kurumsal PDF (`pdf_exporter.py`):** Saf Python (`fpdf2`) tabanlı PDF motoru, sistem TrueType fontlarını (Windows Arial/Segoe UI, Linux DejaVuSans; Türkçe karakter desteği: `ğ, ü, ş, ı, İ, ö, ç`) kullanarak kapak başlığı, tarih/hedef özeti, High/Medium/Low risk dağılım kartları ve bulgu tabloları üretir.
+- **SARIF 2.1.0 (`sarif_exporter.py`):** Doğrulanmış SAST, SCA, Config, Cloud ve Nmap/ZAP bulgularını resmi **SARIF 2.1.0** (`application/sarif+json`) şemasına (`$schema`, `version: "2.1.0"`, `runs[].tool.driver.rules`, `results[].level [error|warning|note]`, `locations`) dönüştürür. Tüm alanlar dışa aktarımdan önce `SecurityGuard.redact_secrets()` filtresinden geçirilir; GitHub Code Scanning ve SIEM araçlarıyla doğrudan uyumludur.
+
+### 6. GitHub Actions CI/CD Güvenlik Hattı (`.github/workflows/ci.yml`)
+- `main` dalına yapılan `push` ve `pull_request` işlemlerinde en az yetki ilkesiyle (`permissions: { contents: read }`) otomatik olarak çalışır:
+  1. Python 3.11 + sabitlenmiş `requirements.txt` kurulumu ve tam `pytest tests -v` doğrulaması.
+  2. Kendi **Self-Audit** kapısı (`src/` SAST + `requirements.txt` SCA + `Dockerfile` + `docker-compose.yml` üzerinde 0 High/Medium bulgu şartı).
+  3. Sertleştirilmiş `Dockerfile` derleme doğrulaması (`docker build --no-cache`).
 
 ---
 
@@ -94,8 +101,8 @@ Tarayıcıdan `http://127.0.0.1:8000` adresini açın. Panel üzerinden:
 ### 2. CLI Kullanım Örnekleri
 
 ```powershell
-# Kapsamlı Tek Tık Denetim (Full Audit + JSON & Markdown Rapor)
-.\.venv\Scripts\python.exe src\main.py --full-audit .\src --export-json
+# Kapsamlı Tek Tık Denetim (Full Audit + JSON, SARIF 2.1.0 & Markdown Rapor)
+.\.venv\Scripts\python.exe src\main.py --full-audit .\src --export-json --export-sarif
 
 # Çoklu Ajan Kaynak Kodu SAST Taraması
 .\.venv\Scripts\python.exe src\main.py --scan-code .\src --multi-agent
@@ -148,6 +155,7 @@ Invoke-RestMethod http://127.0.0.1:8000/api/health
 
 ```text
 siber-ajan/
+├── .github/workflows/ci.yml     # En az yetkili GitHub Actions CI/CD güvenlik ve Docker doğrulama hattı
 ├── .env.example                 # Ortam değişkeni şablonu (gerçek anahtar içermez)
 ├── .gitignore                   # .env, .venv/, logs/, reports/, *.db hariç tutulur
 ├── .dockerignore                # .env, .venv/, .git/, logs/, reports/, *.db, tests/ imajdan dışlanır

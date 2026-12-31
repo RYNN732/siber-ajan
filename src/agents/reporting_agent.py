@@ -11,6 +11,7 @@ from typing import Any
 from src.agents.base import AgentResult, BaseAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
+from src.reporting.sarif_exporter import SarifReportExporter
 
 REPORTING_SYSTEM_PROMPT = (
     "Sen kıdemli bir uygulama güvenliği (AppSec) mimarısın. "
@@ -297,6 +298,7 @@ class ReportingAgent(BaseAgent):
         task = str(context.get("task") or "Multi-agent security assessment")
         output_dir = Path(context.get("output_dir") or "reports")
         export_json = bool(context.get("export_json", False))
+        export_sarif = bool(context.get("export_sarif", False))
         executed_agents: list[str] = list(context.get("executed_agents", []))
         if self.name not in executed_agents:
             executed_agents.append(self.name)
@@ -366,6 +368,7 @@ class ReportingAgent(BaseAgent):
         )
 
         json_report_path: Path | None = None
+        sarif_report_path: Path | None = None
         try:
             output_dir.mkdir(parents=True, exist_ok=True)
             target_label = Path(target).name or target
@@ -398,6 +401,14 @@ class ReportingAgent(BaseAgent):
                     json.dumps(json_payload, indent=2, ensure_ascii=False),
                     encoding="utf-8",
                 )
+
+            if export_sarif:
+                sarif_report_path = output_dir / f"{report_prefix}_{safe_slug}_{timestamp_slug}.sarif"
+                sarif_bytes = SarifReportExporter().export_findings_to_sarif_bytes(
+                    verified_findings,
+                    target=target,
+                )
+                sarif_report_path.write_bytes(sarif_bytes)
         except OSError as exc:
             self.audit_logger.log_event(
                 agent_name=self.name,
@@ -423,6 +434,7 @@ class ReportingAgent(BaseAgent):
             details={
                 "report_path": str(report_path),
                 "json_report_path": str(json_report_path) if json_report_path else None,
+                "sarif_report_path": str(sarif_report_path) if sarif_report_path else None,
                 "verified_count": len(verified_findings),
                 "false_positive_count": len(false_positives),
                 "risk_distribution": risk_distribution,
@@ -444,6 +456,7 @@ class ReportingAgent(BaseAgent):
             metadata={
                 "report_path": str(report_path),
                 "json_report_path": str(json_report_path) if json_report_path else None,
+                "sarif_report_path": str(sarif_report_path) if sarif_report_path else None,
                 "verified_count": len(verified_findings),
                 "false_positive_count": len(false_positives),
                 "risk_distribution": risk_distribution,

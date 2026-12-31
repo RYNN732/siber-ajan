@@ -765,6 +765,7 @@
         <h2>Üretilen Güvenlik Raporları</h2>
         <div style="display:flex; gap:8px;">
           <a class="btn-secondary" id="download-pdf-btn" style="display:none; text-decoration:none; border-color:var(--accent); color:#7dd3fc;" href="#" download>PDF İndir</a>
+          <a class="btn-secondary" id="download-sarif-btn" style="display:none; text-decoration:none; border-color:var(--success); color:#86efac;" href="#" download>SARIF İndir</a>
           <a class="btn-secondary" id="download-report-btn" style="display:none; text-decoration:none;" href="#" download>Raporu İndir</a>
           <button class="btn-secondary" id="refresh-reports-btn" type="button">Yenile</button>
         </div>
@@ -922,12 +923,16 @@
       const viewer = document.getElementById("report-viewer");
       const downloadBtn = document.getElementById("download-report-btn");
       const pdfBtn = document.getElementById("download-pdf-btn");
+      const sarifBtn = document.getElementById("download-sarif-btn");
       viewer.innerHTML = '<p class="muted">Rapor yükleniyor...</p>';
       if (downloadBtn) {
         downloadBtn.style.display = "none";
       }
       if (pdfBtn) {
         pdfBtn.style.display = "none";
+      }
+      if (sarifBtn) {
+        sarifBtn.style.display = "none";
       }
       try {
         const res = await fetch(`/api/reports/${encodeURIComponent(filename)}`);
@@ -950,6 +955,12 @@
           pdfBtn.href = `/api/reports/${encodeURIComponent(filename)}/pdf`;
           pdfBtn.setAttribute("download", pdfName);
           pdfBtn.style.display = "inline-block";
+        }
+        if (sarifBtn && /\.(md|json|sarif)$/i.test(filename)) {
+          const sarifName = filename.replace(/\.(md|json|sarif)$/i, ".sarif");
+          sarifBtn.href = `/api/reports/${encodeURIComponent(filename)}/sarif`;
+          sarifBtn.setAttribute("download", sarifName);
+          sarifBtn.style.display = "inline-block";
         }
       } catch (err) {
         viewer.innerHTML = `<p class="muted">Hata: ${escapeHtml(err.message)}</p>`;
@@ -1050,10 +1061,14 @@
             data.report_filename && data.report_filename.toLowerCase().endsWith(".md")
               ? ` <a class="btn-secondary" style="margin-top:8px; margin-left:8px; text-decoration:none; border-color:var(--accent); color:#7dd3fc; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/pdf" download>PDF İndir</a>`
               : "";
+          const sarifAction =
+            data.report_filename && /\.(md|json)$/i.test(data.report_filename)
+              ? ` <a class="btn-secondary" style="margin-top:8px; margin-left:8px; text-decoration:none; border-color:var(--success); color:#86efac; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/sarif" download>SARIF İndir</a>`
+              : "";
           alertBox.innerHTML =
             `<strong>Analiz tamamlandı.</strong> ${escapeHtml(data.summary)} ` +
             (data.report_filename
-              ? `<br/><button type="button" class="btn-secondary" style="margin-top:8px;" id="open-latest-report">Raporu Aç (${escapeHtml(data.report_filename)})</button>${pdfAction}`
+              ? `<br/><button type="button" class="btn-secondary" style="margin-top:8px;" id="open-latest-report">Raporu Aç (${escapeHtml(data.report_filename)})</button>${pdfAction}${sarifAction}`
               : "");
           const openBtn = document.getElementById("open-latest-report");
           if (openBtn) {
@@ -1179,11 +1194,16 @@
             data.report_filename && data.report_filename.toLowerCase().endsWith(".md")
               ? `<br/><a class="btn-secondary" style="margin-top:8px; text-decoration:none; border-color:var(--accent); color:#7dd3fc; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/pdf" download>PDF İndir (${escapeHtml(data.report_filename.replace(/\.md$/i, ".pdf"))})</a>`
               : "";
+          const importSarifBtn =
+            data.report_filename && /\.(md|json)$/i.test(data.report_filename)
+              ? ` <a class="btn-secondary" style="margin-top:8px; margin-left:8px; text-decoration:none; border-color:var(--success); color:#86efac; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/sarif" download>SARIF İndir</a>`
+              : "";
           alertBox.className = "alert show success";
           alertBox.innerHTML =
             `Rapor güvenli şekilde içe aktarıldı (${escapeHtml(rtype)}) — ${data.verified_count} tekil bulgu önceliklendirildi` +
             (data.report_filename ? ` ve '${escapeHtml(data.report_filename)}' olarak kaydedildi.` : ".") +
-            importPdfBtn;
+            importPdfBtn +
+            importSarifBtn;
           loadStatus();
         }
       } catch (err) {

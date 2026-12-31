@@ -29,6 +29,7 @@ from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.security_guard import SecurityGuard, SecurityGuardError
 from src.reporting.pdf_exporter import PdfReportExporter
+from src.reporting.sarif_exporter import SarifReportExporter
 from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
@@ -276,7 +277,7 @@ def _list_report_files(reports_dir: Path) -> list[dict[str, Any]]:
     for path in reports_dir.iterdir():
         if not path.is_file():
             continue
-        if path.suffix.lower() not in {".md", ".json", ".txt"}:
+        if path.suffix.lower() not in {".md", ".json", ".txt", ".sarif"}:
             continue
         stat = path.stat()
         modified_iso = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
@@ -953,6 +954,36 @@ def create_app(
             media_type="application/pdf",
             headers={
                 "Content-Disposition": f'attachment; filename="{pdf_filename}"',
+            },
+        )
+
+    @application.get("/api/reports/{report_name:path}/sarif")
+    def export_report_sarif(report_name: str) -> Response:
+        report_file = _safe_resolve_report(reports_path, report_name)
+        if report_file.suffix.lower() not in {".md", ".json", ".sarif"}:
+            raise HTTPException(
+                status_code=400,
+                detail="SARIF 2.1.0 dışa aktarımı yalnızca .md, .json veya .sarif raporları için desteklenir.",
+            )
+
+        audit_logger, _, _ = _get_services()
+        exporter = SarifReportExporter(security_guard=SecurityGuard())
+        sarif_bytes = exporter.export_file_to_sarif_bytes(report_file)
+        sarif_filename = f"{report_file.stem}.sarif"
+
+        audit_logger.log_event(
+            agent_name="web_dashboard",
+            action="sarif_export",
+            target=report_file.name,
+            status="COMPLETED",
+            details={"sarif_filename": sarif_filename, "size_bytes": len(sarif_bytes)},
+        )
+
+        return Response(
+            content=sarif_bytes,
+            media_type="application/sarif+json",
+            headers={
+                "Content-Disposition": f'attachment; filename="{sarif_filename}"',
             },
         )
 

@@ -147,6 +147,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also export a structured JSON report alongside the Markdown report.",
     )
     parser.add_argument(
+        "--export-sarif",
+        action="store_true",
+        dest="export_sarif",
+        help="Also export an industry-standard SARIF 2.1.0 report (.sarif) alongside the Markdown report.",
+    )
+    parser.add_argument(
         "--ask",
         default=None,
         dest="ask",
@@ -370,6 +376,7 @@ def _run_multi_agent_mode(
         "os_path": args.audit_os,
         "deps_path": args.audit_deps,
         "export_json": bool(args.export_json),
+        "export_sarif": bool(args.export_sarif),
         "target": (
             validated_target
             or args.full_audit
@@ -394,6 +401,8 @@ def _run_multi_agent_mode(
     print(f"[OK] {result.summary}")
     if result.metadata.get("json_report_path"):
         print(f"[OK] JSON report exported to: {result.metadata['json_report_path']}")
+    if result.metadata.get("sarif_report_path"):
+        print(f"[OK] SARIF 2.1.0 report exported to: {result.metadata['sarif_report_path']}")
     return 0
 
 
@@ -491,6 +500,16 @@ def _run_tool_and_report_mode(
         f"[OK] {task_label} completed ({len(result.findings)} finding(s)). "
         f"Report saved to: {report_path}"
     )
+    if args.export_sarif:
+        from src.reporting.sarif_exporter import SarifReportExporter
+
+        sarif_path = report_path.with_suffix(".sarif")
+        sarif_bytes = SarifReportExporter().export_findings_to_sarif_bytes(
+            result.findings,
+            target=target_path,
+        )
+        sarif_path.write_bytes(sarif_bytes)
+        print(f"[OK] SARIF 2.1.0 report exported to: {sarif_path}")
     return 0
 
 

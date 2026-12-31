@@ -15,11 +15,13 @@ from pydantic import BaseModel, Field
 from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.reporting_agent import ReportingAgent
+from src.agents.verification_agent import VerificationAgent
 from src.core.audit import AuditLogger
 from src.core.chat_history import ChatHistoryStore
 from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
+from src.core.security_guard import SecurityGuard, SecurityGuardError
 from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
@@ -27,6 +29,7 @@ from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.dependency_auditor import DependencySupplyChainAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
+from src.tools.report_importer import SecurityReportImporter
 from src.tools.report_parser import PassiveReportParser
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -60,6 +63,16 @@ class ChatRequest(BaseModel):
     tool_output: str = Field(default="", description="Optional pasted tool output, headers, or logs.")
     session_id: str = Field(default="default", min_length=1, max_length=64)
     model: Optional[str] = None
+
+
+class ReportImportRequest(BaseModel):
+    """Request payload for passive Nmap XML or OWASP ZAP JSON upload and prioritization."""
+
+    filename: str = Field(..., min_length=1, max_length=255)
+    content: str = Field(..., min_length=1)
+    target_scope: Optional[str] = None
+    session_id: str = Field(default="report-import", min_length=1, max_length=64)
+    save_report: bool = True
 
 
 def _build_registry(audit_logger: AuditLogger) -> ToolRegistry:
@@ -344,6 +357,115 @@ def create_app(
     def list_reports() -> dict[str, Any]:
         reports = _list_report_files(reports_path)
         return {"count": len(reports), "reports": reports}
+
+    @application.post("/api/reports/import")
+    def import_security_report(request: ReportImportRequest) -> dict[str, Any]:
+        audit_logger, knowledge_base, _ = _get_services()
+        chat_store = _get_chat_store()
+        guard = SecurityGuard()
+
+        if request.target_scope and request.target_scope.strip():
+            try:
+                guard.validate_target(request.target_scope.strip())
+            except SecurityGuardError as exc:
+                audit_logger.log_event(
+                    agent_name="web_dashboard",
+                    action="report_import_scope",
+                    target=request.target_scope.strip(),
+                    status="BLOCKED",
+                    details={"error": str(exc), "filename": request.filename},
+                )
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+        importer = SecurityReportImporter(audit_logger=audit_logger, security_guard=guard)
+        import_result = importer.import_content(request.content, request.filename)
+        if not import_result.success:
+            raise HTTPException(
+                status_code=400,
+                detail=import_result.error or "Rapor ayrıştırılamadı.",
+            )
+
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
+
+        # 1. VerificationAgent (fast tier + KnowledgeBase persistence)
+        verifier = VerificationAgent(
+            llm_client=client,
+            audit_logger=audit_logger,
+            knowledge_base=knowledge_base,
+        )
+        ver_result = verifier.execute(
+            {
+                "target": request.target_scope or request.filename,
+                "task": f"Imported report triage ({request.filename})",
+                "findings": import_result.findings,
+            }
+        )
+        verified_findings = [f for f in ver_result.findings if f.get("verified", True)]
+
+        risk_distribution = {"high": 0, "medium": 0, "low": 0}
+        for item in verified_findings:
+            sev = str(item.get("severity", "low")).lower()
+            if sev in risk_distribution:
+                risk_distribution[sev] += 1
+            else:
+                risk_distribution["low"] += 1
+
+        # 2. SecurityAdvisorAgent (isolated with <untrusted_report_data> & secret redaction)
+        advisor = SecurityAdvisorAgent(
+            llm_client=client,
+            audit_logger=audit_logger,
+            knowledge_base=knowledge_base,
+            chat_history=chat_store,
+            security_guard=guard,
+        )
+        advisor_result = advisor.execute(
+            {
+                "question": (
+                    f"İçe aktarılan '{Path(request.filename).name}' güvenlik raporundaki "
+                    f"{len(verified_findings)} bulguyu risk önceliğine göre değerlendir, "
+                    f"kök nedenleri ve güvenli doğrulama/sertleştirme adımlarını özetle."
+                ),
+                "tool_output": import_result.raw_output,
+                "session_id": request.session_id,
+            }
+        )
+
+        saved_report_filename: str | None = None
+        if request.save_report:
+            reporter = ReportingAgent(
+                llm_client=client,
+                audit_logger=audit_logger,
+                use_llm=False,
+            )
+            rep_res = reporter.execute(
+                {
+                    "target": Path(request.filename).name,
+                    "task": f"Imported Report Analysis ({Path(request.filename).name})",
+                    "findings": ver_result.findings,
+                    "executed_agents": [
+                        importer.name,
+                        verifier.name,
+                        advisor.name,
+                        reporter.name,
+                    ],
+                    "llm_verification_summary": advisor_result.summary,
+                    "output_dir": str(reports_path),
+                }
+            )
+            if rep_res.status == "SUCCESS" and rep_res.metadata.get("report_path"):
+                saved_report_filename = Path(str(rep_res.metadata["report_path"])).name
+
+        return {
+            "status": "SUCCESS",
+            "filename": Path(request.filename).name,
+            "import_summary": importer.last_import_summary,
+            "risk_distribution": risk_distribution,
+            "verified_count": len(verified_findings),
+            "findings": verified_findings,
+            "assessment_report": advisor_result.summary,
+            "rag_hits": advisor_result.metadata.get("rag_hits", 0),
+            "report_filename": saved_report_filename,
+        }
 
     @application.get("/api/reports/{filename:path}/download")
     def download_report(filename: str) -> FileResponse:

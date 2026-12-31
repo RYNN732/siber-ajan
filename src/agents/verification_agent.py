@@ -109,8 +109,9 @@ class VerificationAgent(BaseAgent):
         source_line = self._read_source_line(scan_path, rel_file, line_no)
 
         # 1. Test / mock / example paths -> likely false positive
-        # Skip this exclusion when the user explicitly targeted a single file (e.g. vuln_test.py).
-        if not explicit_single_file and _TEST_PATH_RE.search(rel_file):
+        # Skip this exclusion when the user explicitly targeted a single file or imported Nmap/ZAP reports.
+        is_imported_report = rule_id.startswith(("NMAP-", "ZAP-"))
+        if not explicit_single_file and not is_imported_report and _TEST_PATH_RE.search(rel_file):
             return {
                 **finding,
                 "verified": False,
@@ -132,9 +133,9 @@ class VerificationAgent(BaseAgent):
                 ),
             }
 
-        # 3. Commented-out line check (skip for aggregated log and binary forensics findings)
+        # 3. Commented-out line check (skip for aggregated log, binary forensics, and imported reports)
         if (
-            not rule_id.startswith(("LOG-", "FORENSICS-"))
+            not rule_id.startswith(("LOG-", "FORENSICS-", "NMAP-", "ZAP-"))
             and source_line is not None
             and _COMMENT_LINE_RE.match(source_line)
         ):

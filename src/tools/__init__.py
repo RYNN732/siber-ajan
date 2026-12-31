@@ -7,6 +7,7 @@ from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.dependency_auditor import DependencySupplyChainAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
+from src.tools.report_importer import SecurityReportImporter
 from src.tools.report_parser import PassiveReportParser
 
 __all__ = [
@@ -18,6 +19,7 @@ __all__ = [
     "ForensicsArtifactAnalyzer",
     "OSSecurityAuditor",
     "PassiveReportParser",
+    "SecurityReportImporter",
     "ToolRegistry",
     "ToolResult",
 ]

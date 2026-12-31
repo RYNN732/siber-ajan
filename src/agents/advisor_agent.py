@@ -10,6 +10,7 @@ from src.core.audit import AuditLogger
 from src.core.chat_history import ChatHistoryStore
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
+from src.core.security_guard import PROMPT_INJECTION_GUARD_RULE, SecurityGuard
 
 DEFAULT_ADVISOR_MAX_TOKENS = 8192
 ADVISOR_SYSTEM_PROMPT = (
@@ -35,11 +36,13 @@ class SecurityAdvisorAgent(BaseAgent):
         audit_logger: AuditLogger | None = None,
         knowledge_base: KnowledgeBase | None = None,
         chat_history: ChatHistoryStore | None = None,
+        security_guard: SecurityGuard | None = None,
     ) -> None:
         super().__init__(llm_client=llm_client, audit_logger=audit_logger)
         base_dir = self.audit_logger.db_path.parent
         self.knowledge_base = knowledge_base or KnowledgeBase(db_path=base_dir / "memory.db")
         self.chat_history = chat_history or ChatHistoryStore(db_path=base_dir / "chat_history.db")
+        self.security_guard = security_guard or SecurityGuard()
 
     @property
     def name(self) -> str:
@@ -170,11 +173,19 @@ class SecurityAdvisorAgent(BaseAgent):
                 "### Önceki Sohbet Bağlamı\n"
                 + json.dumps(history_block, ensure_ascii=False, indent=2)
             )
-        prompt_sections.append(f"### Kullanıcı Sorusu\n{effective_question}")
+        prompt_sections.append(
+            f"### Kullanıcı Sorusu\n{self.security_guard.redact_secrets(effective_question)}"
+        )
+        safe_tool_output = ""
         if tool_output:
-            prompt_sections.append(f"### Yapıştırılan Araç / Log Çıktısı\n```\n{tool_output}\n```")
+            safe_tool_output = self.security_guard.redact_secrets(tool_output)
+            isolated_output = self.security_guard.isolate_untrusted_data(tool_output)
+            prompt_sections.append(
+                f"### Yapıştırılan Araç / Rapor Çıktısı (İzole Edilmiş)\n{isolated_output}"
+            )
 
         user_prompt = "\n\n".join(prompt_sections)
+        guarded_system_prompt = f"{ADVISOR_SYSTEM_PROMPT}\n\n{PROMPT_INJECTION_GUARD_RULE}"
 
         # 4. Call OmniRouteClient with tier="strong"
         used_fallback = False
@@ -185,7 +196,7 @@ class SecurityAdvisorAgent(BaseAgent):
         try:
             max_tokens = int(context.get("max_tokens") or DEFAULT_ADVISOR_MAX_TOKENS)
             answer = self.llm_client.chat(
-                system_prompt=ADVISOR_SYSTEM_PROMPT,
+                system_prompt=guarded_system_prompt,
                 user_prompt=user_prompt,
                 model=model,
                 tier="strong",
@@ -199,17 +210,21 @@ class SecurityAdvisorAgent(BaseAgent):
                 selected_model = last_model_attr
             if not answer:
                 used_fallback = True
-                answer = self._fallback_advisory_response(effective_question, tool_output, rag_context)
+                answer = self._fallback_advisory_response(
+                    effective_question, safe_tool_output, rag_context
+                )
         except Exception:
             used_fallback = True
-            answer = self._fallback_advisory_response(effective_question, tool_output, rag_context)
+            answer = self._fallback_advisory_response(
+                effective_question, safe_tool_output, rag_context
+            )
 
-        # 5. Persist both user turn and assistant reply to ChatHistoryStore
+        # 5. Persist both user turn and assistant reply (with secrets redacted)
         self.chat_history.add_message(
             session_id=session_id,
             role="user",
-            message=effective_question,
-            tool_output=tool_output,
+            message=self.security_guard.redact_secrets(effective_question),
+            tool_output=safe_tool_output,
         )
         self.chat_history.add_message(
             session_id=session_id,

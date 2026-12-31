@@ -521,6 +521,7 @@
 
     <nav class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="run" role="tab">Yeni Analiz Başlat</button>
+      <button class="tab-btn" data-tab="import" role="tab">Rapor Yükle (Nmap / ZAP)</button>
       <button class="tab-btn" data-tab="chat" role="tab">Uzman Sohbet (CTF &amp; Lab)</button>
       <button class="tab-btn" data-tab="reports" role="tab">Raporlar</button>
       <button class="tab-btn" data-tab="memory" role="tab">Hafıza Arama</button>
@@ -565,6 +566,66 @@
         <button type="submit" class="btn" id="run-submit-btn">Analizi Başlat</button>
       </form>
       <div id="run-alert" class="alert"></div>
+    </section>
+
+    <!-- Tab: Rapor Yükle (Nmap / ZAP) -->
+    <section id="panel-import" class="panel">
+      <h2>Rapor Yükle ve Önceliklendir (Nmap XML / OWASP ZAP JSON)</h2>
+      <p class="muted" style="margin-bottom: 14px;">
+        Harici Nmap (<code>.xml</code>) veya OWASP ZAP (<code>.json</code>) raporlarını XXE koruması, otomatik gizli veri maskeleme ve prompt-injection izolasyonu ile güvenli biçimde ayrıştırıp risk önceliklendirmesi yapın.
+      </p>
+      <form id="import-form">
+        <div class="form-grid">
+          <div>
+            <label for="import-file">Rapor Dosyası (.xml veya .json)</label>
+            <input type="file" id="import-file" accept=".xml,.json" required style="padding:8px; background:var(--bg-input); border:1px solid var(--border); border-radius:8px; color:var(--text-main); width:100%;" />
+          </div>
+          <div>
+            <label for="import-scope">Hedef Kapsamı Doğrulama (İsteğe bağlı — ALLOWED_TARGETS)</label>
+            <input type="text" id="import-scope" placeholder="Örn: 127.0.0.1 veya 192.168.56.101" />
+          </div>
+        </div>
+        <button type="submit" class="btn" id="import-submit-btn">Raporu Yükle ve Analiz Et</button>
+      </form>
+      <div id="import-alert" class="alert"></div>
+
+      <div id="import-results" style="display:none; margin-top:20px;">
+        <div class="summary-grid" style="margin-bottom:16px;">
+          <div class="stat-card">
+            <div class="stat-label">High Risk</div>
+            <div class="stat-value" id="imp-high" style="color:#fca5a5;">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Medium Risk</div>
+            <div class="stat-value" id="imp-medium" style="color:#fde68a;">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Low / Info</div>
+            <div class="stat-value" id="imp-low" style="color:#7dd3fc;">0</div>
+          </div>
+        </div>
+
+        <h3 style="margin-bottom:10px; font-size:1rem;">Risk Öncelikli Bulgu Tablosu</h3>
+        <div class="table-wrap" style="margin-bottom:18px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Önem</th>
+                <th>Kural / CWE</th>
+                <th>Bileşen / Hedef</th>
+                <th>Özet</th>
+                <th>Öneri</th>
+              </tr>
+            </thead>
+            <tbody id="import-findings-tbody"></tbody>
+          </table>
+        </div>
+
+        <h3 style="margin-bottom:10px; font-size:1rem;">Uzman Değerlendirme Raporu</h3>
+        <div class="report-viewer">
+          <pre id="import-assessment-text"></pre>
+        </div>
+      </div>
     </section>
 
     <!-- Tab 2: Uzman Sohbet (CTF & Lab) -->
@@ -926,6 +987,88 @@
         thread.innerHTML = `<p class="muted">Sohbet geçmişi yüklenemedi: ${escapeHtml(err.message)}</p>`;
       }
     }
+
+    document.getElementById("import-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fileInput = document.getElementById("import-file");
+      const scopeVal = document.getElementById("import-scope").value.trim() || null;
+      const btn = document.getElementById("import-submit-btn");
+      const alertBox = document.getElementById("import-alert");
+      const resultsBox = document.getElementById("import-results");
+
+      if (!fileInput.files || fileInput.files.length === 0) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = "Lütfen bir .xml veya .json rapor dosyası seçin.";
+        return;
+      }
+
+      const file = fileInput.files[0];
+      btn.disabled = true;
+      btn.textContent = "Güvenli Ayrıştırılıyor...";
+      alertBox.className = "alert";
+      resultsBox.style.display = "none";
+
+      try {
+        const content = await file.text();
+        const res = await fetch("/api/reports/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: file.name,
+            content,
+            target_scope: scopeVal,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Engellendi / Hata: ${data.detail || "Rapor ayrıştırılamadı."}`;
+        } else {
+          const dist = data.risk_distribution || {};
+          document.getElementById("imp-high").textContent = dist.high ?? 0;
+          document.getElementById("imp-medium").textContent = dist.medium ?? 0;
+          document.getElementById("imp-low").textContent = dist.low ?? 0;
+
+          const tbody = document.getElementById("import-findings-tbody");
+          const findings = data.findings || [];
+          if (findings.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" class="muted">Rapor içinde açık bulgu tespit edilmedi.</td></tr>';
+          } else {
+            tbody.innerHTML = findings
+              .map((f) => {
+                const sev = String(f.severity || "low").toUpperCase();
+                const pill = sev === "HIGH" ? "pill-err" : sev === "MEDIUM" ? "pill-warn" : "pill-info";
+                const ruleCwe = f.cwe && f.cwe !== "N/A" ? `${f.rule_id} (${f.cwe})` : f.rule_id;
+                return `
+                  <tr>
+                    <td><span class="pill ${pill}">${escapeHtml(sev)}</span></td>
+                    <td><code>${escapeHtml(ruleCwe)}</code></td>
+                    <td>${escapeHtml(f.component || f.file || "-")}</td>
+                    <td>${escapeHtml(f.message || "-")}</td>
+                    <td>${escapeHtml(f.recommendation || "-")}</td>
+                  </tr>`;
+              })
+              .join("");
+          }
+
+          document.getElementById("import-assessment-text").textContent = data.assessment_report || "";
+          resultsBox.style.display = "block";
+
+          const rtype = (data.import_summary && data.import_summary.report_type) || "report";
+          alertBox.className = "alert show success";
+          alertBox.textContent =
+            `Rapor güvenli şekilde içe aktarıldı (${rtype}) — ${data.verified_count} tekil bulgu önceliklendirildi` +
+            (data.report_filename ? ` ve '${data.report_filename}' olarak kaydedildi.` : ".");
+          loadStatus();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Raporu Yükle ve Analiz Et";
+      }
+    });
 
     document.getElementById("chat-form").addEventListener("submit", async (e) => {
       e.preventDefault();

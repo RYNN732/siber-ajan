@@ -29,9 +29,11 @@ from src.core.auth import (
     is_role_authorized,
 )
 from src.core.chat_history import ChatHistoryStore
+from src.core.job_manager import JobManager
 from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
+from src.core.notifier import WebhookNotifier
 from src.core.security_guard import SecurityGuard, SecurityGuardError
 from src.reporting.diff_engine import ReportDiffEngine
 from src.reporting.pdf_exporter import PdfReportExporter
@@ -66,6 +68,7 @@ HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
     {
         "/api/analyze",
         "/api/run",
+        "/api/jobs/run",
         "/api/reports/import",
         "/api/auth/login",
         "/api/chat",
@@ -305,9 +308,11 @@ def create_app(
     audit_db: str | Path = "logs/audit.db",
     memory_db: str | Path = "logs/memory.db",
     chat_db: str | Path | None = None,
+    jobs_db: str | Path | None = None,
     llm_client: OmniRouteClient | None = None,
     max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
     auth_manager: AuthManager | None = None,
+    webhook_notifier: WebhookNotifier | None = None,
     rate_limit_enabled: bool | None = None,
     rate_limit_general: int | None = None,
     rate_limit_heavy: int | None = None,
@@ -319,8 +324,19 @@ def create_app(
     audit_path = Path(audit_db)
     memory_path = Path(memory_db)
     chat_path = Path(chat_db) if chat_db is not None else (audit_path.parent / "chat_history.db")
+    jobs_path = Path(jobs_db) if jobs_db is not None else (audit_path.parent / "jobs.db")
 
     active_auth = auth_manager if auth_manager is not None else AuthManager(load_env=True)
+    active_notifier = (
+        webhook_notifier
+        if webhook_notifier is not None
+        else WebhookNotifier(audit_db=audit_path, load_env=True)
+    )
+    job_manager = JobManager(
+        db_path=jobs_path,
+        audit_logger=AuditLogger(db_path=audit_path),
+        max_workers=2,
+    )
     rate_limiter = _SlidingWindowRateLimiter(
         enabled=(
             rate_limit_enabled
@@ -738,8 +754,7 @@ def create_app(
             "last_audit_event": last_event,
         }
 
-    @application.post("/api/run")
-    def run_analysis(request: RunAnalysisRequest) -> dict[str, Any]:
+    def _execute_analysis_request(request: RunAnalysisRequest) -> dict[str, Any]:
         audit_logger, knowledge_base, registry = _get_services()
         target_path_str = request.path.strip()
         target_path = Path(target_path_str)
@@ -874,6 +889,42 @@ def create_app(
             "risk_distribution": report_res.metadata.get("risk_distribution", {}),
             "executed_agents": [tool_name, reporter.name],
         }
+
+    @application.post("/api/run")
+    def run_analysis(request: RunAnalysisRequest) -> dict[str, Any]:
+        return _execute_analysis_request(request)
+
+    @application.post("/api/jobs/run", status_code=202)
+    def enqueue_analysis_job(request: RunAnalysisRequest) -> dict[str, Any]:
+        target_path_str = request.path.strip()
+        if not Path(target_path_str).exists():
+            raise HTTPException(
+                status_code=400,
+                detail="Belirtilen yerel yol bulunamadı.",
+            )
+
+        record = job_manager.submit_job(
+            mode=request.mode,
+            target=target_path_str,
+            runner=lambda: _execute_analysis_request(request),
+            notifier=active_notifier,
+        )
+        return record.model_dump()
+
+    @application.get("/api/jobs")
+    def list_jobs(limit: int = Query(default=25, ge=1, le=200)) -> dict[str, Any]:
+        jobs = job_manager.list_jobs(limit=limit)
+        return {
+            "count": len(jobs),
+            "jobs": [job.model_dump() for job in jobs],
+        }
+
+    @application.get("/api/jobs/{job_id}")
+    def get_job_status(job_id: str) -> dict[str, Any]:
+        record = job_manager.get_job(job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Görev bulunamadı.")
+        return record.model_dump()
 
     @application.get("/api/reports")
     def list_reports() -> dict[str, Any]:

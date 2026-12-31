@@ -34,7 +34,11 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisin
 - **SARIF 2.1.0 (`sarif_exporter.py`):** Doğrulanmış SAST, SCA, Config, Cloud ve Nmap/ZAP bulgularını resmi **SARIF 2.1.0** (`application/sarif+json`) şemasına (`$schema`, `version: "2.1.0"`, `runs[].tool.driver.rules`, `results[].level [error|warning|note]`, `locations`) dönüştürür. Tüm alanlar dışa aktarımdan önce `SecurityGuard.redact_secrets()` filtresinden geçirilir; GitHub Code Scanning ve SIEM araçlarıyla doğrudan uyumludur.
 - **Rapor Karşılaştırma / Trend Analizi (`diff_engine.py`):** İki `.md` veya `.json` raporu parmak iziyle (kural ID + dosya/hedef + satır/bileşen) karşılaştırarak **Kapatılan (`fixed`)**, **Yeni (`new`)** ve **Devam Eden (`persistent`)** bulguları ile `risk_delta` (`improved` / `regressed` / `unchanged`) özetini çıkarır (`GET /api/reports/diff?base=...&target=...` ve Web Panel **Raporlar** sekmesi).
 
-### 6. GitHub Actions CI/CD Güvenlik Hattı (`.github/workflows/ci.yml`)
+### 6. Asenkron Görev Kuyruğu & SSRF Korumalı Webhook Bildirimleri (`src/core/job_manager.py`, `src/core/notifier.py`)
+- **Asenkron Görev Kuyruğu (`JobManager`):** SQLite (`logs/jobs.db`) + `ThreadPoolExecutor(max_workers=2)` ile analiz görevlerini arka planda (`queued` -> `running` -> `completed`/`failed`) yürütür (`POST /api/jobs/run`, `GET /api/jobs`, `GET /api/jobs/{job_id}`). Web panelindeki **Yeni Analiz Başlat** sekmesinde *"Arka Planda Çalıştır (Asenkron)"* seçeneğiyle anlık takip ve bitişte otomatik **PDF / SARIF** indirme butonları sunar.
+- **Webhook Bildirim Motoru (`WebhookNotifier`):** Görev tamamlandığında `WEBHOOK_ENABLED=true` ve `WEBHOOK_MIN_SEVERITY` (varsayılan `HIGH`) üstü bulgu varsa Discord/Slack/Generic JSON uyumlu bildirim gönderir. Yalnızca `https://`, izinli `WEBHOOK_ALLOWED_HOSTS`, `follow_redirects=False`, 5 sn timeout, `SecurityGuard.redact_secrets()` maskelemesi ve DNS çözümleme sonrası loopback/RFC1918/metadata (`127.0.0.0/8`, `10.0.0.0/8`, `169.254.0.0/16` vb.) IP engeli (`SSRF_BLOCKED`) uygular.
+
+### 7. GitHub Actions CI/CD Güvenlik Hattı (`.github/workflows/ci.yml`)
 - `main` dalına yapılan `push` ve `pull_request` işlemlerinde en az yetki ilkesiyle (`permissions: { contents: read }`) otomatik olarak çalışır:
   1. Python 3.11 + sabitlenmiş `requirements.txt` kurulumu ve tam `pytest tests -v` doğrulaması.
   2. Kendi **Self-Audit** kapısı (`src/` SAST + `requirements.txt` SCA + `Dockerfile` + `docker-compose.yml` üzerinde 0 High/Medium bulgu şartı).
@@ -53,7 +57,8 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisin
 | **Path Traversal Koruması** | `/api/reports/{filename}`, `/download` ve `/pdf` uç noktaları `_safe_resolve_report()` ile yalnızca `reports/` dizini içindeki geçerli dosyalara erişime izin verir. |
 | **Web Paneli Öz-Güvenlik Sertleştirmesi** | Sunucu yalnızca `127.0.0.1` üzerinde dinler. Host Header doğrulaması (DNS Rebinding koruması, sahte Host -> `403`), zorunlu güvenlik başlıkları (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`) ve stack trace / yerel yol sızdırmayan hata yönetimi uygulanır. |
 | **Kimlik Doğrulama, RBAC & `X-API-Key` (`AUTH_ENABLED`)** | Opsiyonel PBKDF2-HMAC-SHA256 parola doğrulaması (`hmac.compare_digest`), süreli HS256 token (`HttpOnly; SameSite=Strict` cookie veya `Bearer`), CI/CD için `X-API-Key` (`AUTH_API_KEYS`) ve 3 kademeli RBAC (`viewer` / `analyst` / `admin`; yetkisiz erişimde `403` + `AUTH_FORBIDDEN`, kimliksiz erişimde `401` + `AUTH_FAILED`). |
-| **Hız Sınırı (`RATE_LIMIT_ENABLED`)** | IP bazlı bellek içi kayan pencere (sliding window) hız sınırı: genel API için dakikada 120, ağır uç noktalar (`/api/run`, `/api/analyze`, `/api/reports/import`, `/api/auth/login`, `/api/chat`) için dakikada 20 istek; aşımda `429 Too Many Requests` + `Retry-After`. |
+| **Hız Sınırı (`RATE_LIMIT_ENABLED`)** | IP bazlı bellek içi kayan pencere (sliding window) hız sınırı: genel API için dakikada 120, ağır uç noktalar (`/api/run`, `/api/jobs/run`, `/api/analyze`, `/api/reports/import`, `/api/auth/login`, `/api/chat`) için dakikada 20 istek; aşımda `429 Too Many Requests` + `Retry-After`. |
+| **SSRF Korumalı Webhook (`WEBHOOK_ENABLED`)** | Yalnızca `https://` şeması, `WEBHOOK_ALLOWED_HOSTS` domain beyaz listesi, DNS çözümü sonrası loopback / RFC1918 / link-local / cloud metadata (`169.254.169.254`) engeli (`SSRF_BLOCKED`), redirect kapalı (`follow_redirects=False`), 5 sn timeout ve otomatik secret maskeleme. |
 
 ---
 

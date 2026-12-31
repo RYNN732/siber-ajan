@@ -11,6 +11,7 @@ from src.core.auth import (
     verify_password,
 )
 from src.core.chat_history import ChatHistoryStore, ChatMessage
+from src.core.job_manager import JobManager, JobRecord
 from src.core.kb_seeder import (
     METHODOLOGY_ENTRIES,
     get_all_methodology_entries,
@@ -19,6 +20,7 @@ from src.core.kb_seeder import (
 )
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase, MemoryEntry
+from src.core.notifier import SSRFBlockedError, WebhookNotifier
 from src.core.scope import ScopeGuard, ScopeViolationError
 from src.core.security_guard import (
     PROMPT_INJECTION_GUARD_RULE,
@@ -33,17 +35,21 @@ __all__ = [
     "AuthManager",
     "ChatHistoryStore",
     "ChatMessage",
+    "JobManager",
+    "JobRecord",
     "KnowledgeBase",
     "METHODOLOGY_ENTRIES",
     "MemoryEntry",
     "OmniRouteClient",
     "PROMPT_INJECTION_GUARD_RULE",
     "SESSION_COOKIE_NAME",
+    "SSRFBlockedError",
     "ScopeGuard",
     "ScopeViolationError",
     "SecurityGuard",
     "SecurityGuardError",
     "VALID_ROLES",
+    "WebhookNotifier",
     "hash_password",
     "is_role_authorized",
     "seed_knowledge_base",

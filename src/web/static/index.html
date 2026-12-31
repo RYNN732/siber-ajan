@@ -716,9 +716,23 @@
           <input type="checkbox" id="run-export-json" />
           <span>Raporu JSON formatında da dışa aktar (--export-json)</span>
         </label>
+        <label class="checkbox-row" style="margin-top: -8px;">
+          <input type="checkbox" id="run-async" />
+          <span>Arka Planda Çalıştır (Asenkron)</span>
+        </label>
         <button type="submit" class="btn" id="run-submit-btn">Analizi Başlat</button>
       </form>
       <div id="run-alert" class="alert"></div>
+      <div id="async-job-card" class="stat-card" style="display:none; margin-top:16px;">
+        <div class="memory-header">
+          <div>
+            <strong>Arka Plan Görevi:</strong> <code id="async-job-id">-</code>
+          </div>
+          <span id="async-job-pill" class="pill pill-info">KUYRUKTA</span>
+        </div>
+        <p id="async-job-summary" class="muted" style="margin-top:6px;">Görev durumu sorgulanıyor...</p>
+        <div id="async-job-actions" style="margin-top:10px;"></div>
+      </div>
     </section>
 
     <!-- Tab: Rapor Yükle (Nmap / ZAP) -->
@@ -1156,6 +1170,79 @@
       }
     }
 
+    let activeJobPollTimer = null;
+
+    function renderAsyncJobCard(job) {
+      const card = document.getElementById("async-job-card");
+      const idEl = document.getElementById("async-job-id");
+      const pillEl = document.getElementById("async-job-pill");
+      const summaryEl = document.getElementById("async-job-summary");
+      const actionsEl = document.getElementById("async-job-actions");
+      card.style.display = "block";
+      idEl.textContent = job.job_id || "-";
+
+      const statusLabels = {
+        queued: ["KUYRUKTA", "pill-info"],
+        running: ["ÇALIŞIYOR", "pill-warn"],
+        completed: ["TAMAMLANDI", "pill-ok"],
+        failed: ["BAŞARISIZ", "pill-err"],
+      };
+      const [label, cls] = statusLabels[job.status] || [String(job.status || "-").toUpperCase(), "pill-info"];
+      pillEl.className = `pill ${cls}`;
+      pillEl.textContent = label;
+      summaryEl.textContent = job.summary || job.error || "İşleniyor...";
+
+      if (job.status === "completed" && job.report_name) {
+        const repEnc = encodeURIComponent(job.report_name);
+        const pdfLink = job.report_name.toLowerCase().endsWith(".md")
+          ? ` <a class="btn-secondary" style="margin-left:8px; text-decoration:none; border-color:var(--accent); color:#7dd3fc; display:inline-block;" href="/api/reports/${repEnc}/pdf" download>PDF İndir</a>`
+          : "";
+        const sarifLink = /\.(md|json)$/i.test(job.report_name)
+          ? ` <a class="btn-secondary" style="margin-left:8px; text-decoration:none; border-color:var(--success); color:#86efac; display:inline-block;" href="/api/reports/${repEnc}/sarif" download>SARIF İndir</a>`
+          : "";
+        actionsEl.innerHTML =
+          `<button type="button" class="btn-secondary" id="open-async-report-btn">Raporu Aç (${escapeHtml(job.report_name)})</button>` +
+          pdfLink +
+          sarifLink;
+        const openBtn = document.getElementById("open-async-report-btn");
+        if (openBtn) {
+          openBtn.addEventListener("click", () => {
+            switchTab("reports");
+            loadReports(job.report_name);
+          });
+        }
+      } else {
+        actionsEl.innerHTML = "";
+      }
+    }
+
+    function startJobPolling(jobId) {
+      if (activeJobPollTimer) {
+        clearInterval(activeJobPollTimer);
+        activeJobPollTimer = null;
+      }
+      activeJobPollTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+          if (!res.ok) {
+            clearInterval(activeJobPollTimer);
+            activeJobPollTimer = null;
+            return;
+          }
+          const job = await res.json();
+          renderAsyncJobCard(job);
+          if (job.status === "completed" || job.status === "failed") {
+            clearInterval(activeJobPollTimer);
+            activeJobPollTimer = null;
+            loadStatus();
+          }
+        } catch (err) {
+          clearInterval(activeJobPollTimer);
+          activeJobPollTimer = null;
+        }
+      }, 1200);
+    }
+
     document.getElementById("run-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const btn = document.getElementById("run-submit-btn");
@@ -1165,12 +1252,30 @@
       const task = document.getElementById("run-task").value.trim() || null;
       const multiAgent = document.getElementById("run-multi-agent").checked;
       const exportJson = document.getElementById("run-export-json").checked;
+      const runAsync = document.getElementById("run-async").checked;
 
       btn.disabled = true;
-      btn.textContent = "Çalıştırılıyor...";
+      btn.textContent = runAsync ? "Kuyruğa alınıyor..." : "Çalıştırılıyor...";
       alertBox.className = "alert";
 
       try {
+        if (runAsync) {
+          const res = await fetch("/api/jobs/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ mode, path, task, multi_agent: multiAgent, export_json: exportJson }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            alertBox.className = "alert show error";
+            alertBox.textContent = `Hata: ${data.detail || "Görev kuyruğa alınamadı."}`;
+          } else {
+            renderAsyncJobCard(data);
+            startJobPolling(data.job_id);
+          }
+          return;
+        }
+
         const res = await fetch("/api/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

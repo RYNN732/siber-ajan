@@ -11,7 +11,7 @@ from openai import OpenAI
 from src.core.audit import AuditLogger
 
 ModelTier = Literal["fast", "strong"]
-DEFAULT_MAX_TOKENS = 4096
+DEFAULT_MAX_TOKENS = 8192
 
 
 def _extract_token_usage(response: Any) -> dict[str, int]:

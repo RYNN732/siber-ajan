@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import re
 from typing import Any
 
 from src.core.audit import AuditLogger
 from src.core.memory import KnowledgeBase, MemoryEntry
 
 SEEDER_SOURCE = "kb_seeder"
+DEFAULT_KB_DIR = Path(__file__).resolve().parent.parent.parent / "knowledge_base"
 
 METHODOLOGY_ENTRIES: tuple[dict[str, str], ...] = (
     {
@@ -123,15 +126,49 @@ METHODOLOGY_ENTRIES: tuple[dict[str, str], ...] = (
 )
 
 
+def load_markdown_methodologies(kb_dir: str | Path | None = None) -> list[dict[str, str]]:
+    """Load Markdown (.md) methodology files from the local knowledge_base directory."""
+    directory = Path(kb_dir) if kb_dir is not None else DEFAULT_KB_DIR
+    if not directory.exists() or not directory.is_dir():
+        return []
+
+    entries: list[dict[str, str]] = []
+    for md_file in sorted(directory.glob("*.md")):
+        try:
+            content = md_file.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            continue
+        if not content:
+            continue
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", md_file.stem).strip("-").upper() or "DOC"
+        rule_match = re.search(r"Kural ID:\*\*\s*`([^`]+)`", content)
+        rule_id = rule_match.group(1).strip() if rule_match else f"KB-{slug}"
+        entries.append(
+            {
+                "target": f"knowledge_base/{md_file.name}",
+                "rule_id": rule_id,
+                "content": content,
+            }
+        )
+    return entries
+
+
+def get_all_methodology_entries(kb_dir: str | Path | None = None) -> list[dict[str, str]]:
+    """Return built-in methodology specs combined with Markdown files in knowledge_base/."""
+    return [*METHODOLOGY_ENTRIES, *load_markdown_methodologies(kb_dir=kb_dir)]
+
+
 def seed_knowledge_base(
     knowledge_base: KnowledgeBase,
     audit_logger: AuditLogger | None = None,
+    kb_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Idempotently seed high-trust methodology records (trust_score=1.0) into KnowledgeBase."""
+    all_specs = get_all_methodology_entries(kb_dir=kb_dir)
     count_before = knowledge_base.count_entries()
     entry_ids: list[int] = []
 
-    for spec in METHODOLOGY_ENTRIES:
+    for spec in all_specs:
         entry_id = knowledge_base.add_entry(
             MemoryEntry(
                 category="methodology",
@@ -146,14 +183,14 @@ def seed_knowledge_base(
 
     count_after = knowledge_base.count_entries()
     inserted_count = max(0, count_after - count_before)
-    updated_count = len(METHODOLOGY_ENTRIES) - inserted_count
+    updated_count = len(all_specs) - inserted_count
 
     summary = {
-        "entries_processed": len(METHODOLOGY_ENTRIES),
+        "entries_processed": len(all_specs),
         "inserted_count": inserted_count,
         "updated_count": updated_count,
         "total_kb_entries": count_after,
-        "rule_ids": [spec["rule_id"] for spec in METHODOLOGY_ENTRIES],
+        "rule_ids": [spec["rule_id"] for spec in all_specs],
     }
 
     if audit_logger is not None:

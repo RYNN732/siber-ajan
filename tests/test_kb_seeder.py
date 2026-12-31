@@ -17,7 +17,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.core.audit import AuditLogger
 from src.core.chat_history import ChatHistoryStore
-from src.core.kb_seeder import METHODOLOGY_ENTRIES, seed_knowledge_base
+from src.core.kb_seeder import (
+    get_all_methodology_entries,
+    load_markdown_methodologies,
+    seed_knowledge_base,
+)
 from src.core.memory import KnowledgeBase
 from src.main import run_cli
 from src.web.app import create_app
@@ -31,8 +35,9 @@ class TestKnowledgeBaseSeeder:
         audit_logger = AuditLogger(db_path=tmp_path / "logs" / "audit.db")
 
         first = seed_knowledge_base(kb, audit_logger=audit_logger)
-        expected_count = len(METHODOLOGY_ENTRIES)
+        expected_count = len(get_all_methodology_entries())
 
+        assert len(load_markdown_methodologies()) >= 3
         assert first["entries_processed"] == expected_count
         assert first["inserted_count"] == expected_count
         assert first["updated_count"] == 0
@@ -51,11 +56,14 @@ class TestKnowledgeBaseSeeder:
         assert len(all_entries) == expected_count
         assert all(e.category == "methodology" and e.trust_score == pytest.approx(1.0) for e in all_entries)
 
-        # Verify search hits across OWASP, Nmap, Linux/Windows, and CTF workflow
+        # Verify search hits across OWASP, Nmap, Linux/Windows, CTF workflow, and the 3 Markdown KB files
         assert any(e.rule_id == "METH-OWASP-IDOR" for e in kb.search("IDOR", min_trust=0.9))
         assert any(e.rule_id == "METH-NET-SERVICE-TRIAGE" for e in kb.search("Nmap", min_trust=0.9))
         assert any(e.rule_id == "METH-OS-LINUX-HARDENING" for e in kb.search("sudoers", min_trust=0.9))
         assert any(e.rule_id == "METH-LAB-WORKFLOW" for e in kb.search("hipotez", min_trust=0.9))
+        assert any(e.rule_id == "KB-WEB-ENUM-METHODOLOGY" for e in kb.search("LFI", min_trust=0.9))
+        assert any(e.rule_id == "KB-PRIVESC-CHECKLIST" for e in kb.search("AlwaysInstallElevated", min_trust=0.9))
+        assert any(e.rule_id == "KB-NETWORK-SERVICE-TRIAGE" for e in kb.search("SNMP", min_trust=0.9))
 
         events = audit_logger.get_events()
         assert sum(1 for e in events if e.action == "kb_seed" and e.status == "COMPLETED") == 2
@@ -95,10 +103,11 @@ class TestSeederCliAndWebApi:
         mem_db = tmp_path / "memory.db"
         audit_db = tmp_path / "audit.db"
 
+        expected_count = len(get_all_methodology_entries())
         rc1 = run_cli(["--seed-kb", "--memory-db", str(mem_db), "--audit-db", str(audit_db)])
         out1 = capsys.readouterr().out
         assert rc1 == 0
-        assert f"{len(METHODOLOGY_ENTRIES)} yeni eklendi" in out1
+        assert f"{expected_count} yeni eklendi" in out1
 
         rc2 = run_cli(["--seed-kb", "--memory-db", str(mem_db), "--audit-db", str(audit_db)])
         out2 = capsys.readouterr().out
@@ -115,17 +124,18 @@ class TestSeederCliAndWebApi:
         )
         client = TestClient(web_app)
 
+        expected_count = len(get_all_methodology_entries())
         res1 = client.post("/api/memory/seed")
         assert res1.status_code == 200
         data1 = res1.json()
         assert data1["status"] == "SUCCESS"
-        assert data1["inserted_count"] == len(METHODOLOGY_ENTRIES)
+        assert data1["inserted_count"] == expected_count
 
         res2 = client.post("/api/memory/seed")
         assert res2.status_code == 200
         data2 = res2.json()
         assert data2["inserted_count"] == 0
-        assert data2["total_kb_entries"] == len(METHODOLOGY_ENTRIES)
+        assert data2["total_kb_entries"] == expected_count
 
         # Seeded entries appear via GET /api/memory
         search_res = client.get("/api/memory", params={"q": "OWASP", "min_trust": 0.9})

@@ -59,9 +59,9 @@ class TestTieredModelRouting:
         assert client.resolve_model() == "model-default"
         assert client.resolve_model(model="explicit-override", tier="fast") == "explicit-override"
 
-        # Fallback to DEFAULT_MODEL when FAST_MODEL / STRONG_MODEL are unset
-        monkeypatch.delenv("FAST_MODEL", raising=False)
-        monkeypatch.delenv("STRONG_MODEL", raising=False)
+        # Fallback to DEFAULT_MODEL when FAST_MODEL / STRONG_MODEL are unset/empty
+        monkeypatch.setenv("FAST_MODEL", "")
+        monkeypatch.setenv("STRONG_MODEL", "")
         fallback_client = OmniRouteClient()
         assert fallback_client.resolve_model(tier="fast") == "model-default"
         assert fallback_client.resolve_model(tier="strong") == "model-default"

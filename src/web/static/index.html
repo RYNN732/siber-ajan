@@ -890,6 +890,15 @@
         </div>
       </div>
 
+      <div id="report-impact-section" class="diff-box" style="display:none;">
+        <div class="section-header">
+          <h3 style="font-size:1rem; color:#f8fafc;">Etki &amp; Düzeltme Analizi (Tehdit Modelleme)</h3>
+          <span id="impact-count-pill" class="pill pill-info">0 Bulgu</span>
+        </div>
+        <div id="impact-compound-box" style="margin-bottom:12px;"></div>
+        <div id="impact-cards-container" style="display:flex; flex-direction:column; gap:12px;"></div>
+      </div>
+
       <div class="diff-box">
         <h3 style="font-size:1rem; margin-bottom:10px; color:#f8fafc;">Rapor Karşılaştırma (Diff / Trend Analizi)</h3>
         <div class="diff-controls">
@@ -1279,7 +1288,11 @@
       const pdfBtn = document.getElementById("download-pdf-btn");
       const sarifBtn = document.getElementById("download-sarif-btn");
       const gateBadge = document.getElementById("report-gate-badge");
+      const impactSec = document.getElementById("report-impact-section");
       viewer.innerHTML = '<p class="muted">Rapor yükleniyor...</p>';
+      if (impactSec) {
+        impactSec.style.display = "none";
+      }
       if (downloadBtn) {
         downloadBtn.style.display = "none";
       }
@@ -1336,8 +1349,73 @@
             // Optional policy badge
           }
         }
+        if (impactSec && /\.(md|json)$/i.test(filename)) {
+          loadReportImpact(filename);
+        }
       } catch (err) {
         viewer.innerHTML = `<p class="muted">Hata: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    async function loadReportImpact(filename) {
+      const sec = document.getElementById("report-impact-section");
+      const pill = document.getElementById("impact-count-pill");
+      const compBox = document.getElementById("impact-compound-box");
+      const cardsBox = document.getElementById("impact-cards-container");
+      try {
+        const res = await fetch(`/api/reports/${encodeURIComponent(filename)}/impact`);
+        if (!res.ok) return;
+        const data = await res.json();
+        sec.style.display = "block";
+        pill.textContent = `${data.analyzed_count || 0} High/Medium Bulgu`;
+
+        const compounds = data.compound_risks || [];
+        compBox.innerHTML = compounds
+          .map(
+            (c) =>
+              `<div class="alert show error" style="margin-top:0; margin-bottom:8px;">` +
+              `<strong>Bileşik Risk — ${escapeHtml(c.title)}:</strong> ${escapeHtml(c.description)} ` +
+              `<br/><em>Öncelikli Aksiyon:</em> ${escapeHtml(c.priority_action)}` +
+              `</div>`
+          )
+          .join("");
+
+        const items = data.items || [];
+        if (items.length === 0) {
+          cardsBox.innerHTML = '<p class="muted">Bu raporda High/Medium düzeyinde tehdit etki bulgusu bulunmuyor.</p>';
+          return;
+        }
+        cardsBox.innerHTML = items
+          .map((item) => {
+            const imp = item.data_and_access_impact || {};
+            const rem = item.remediation_plan || {};
+            const sevPill = item.severity === "high" ? "pill-err" : "pill-warn";
+            const stepsHtml = (rem.steps || [])
+              .map((s) => `<li>${escapeHtml(s)}</li>`)
+              .join("");
+            const codeBlock = rem.secure_code_example
+              ? `<pre style="margin-top:8px; padding:10px; background:var(--bg-input); border:1px solid var(--border); border-radius:6px; overflow-x:auto; font-size:0.8rem;">${escapeHtml(rem.secure_code_example)}</pre>`
+              : "";
+            return (
+              `<div class="stat-card">` +
+              `<div class="memory-header">` +
+              `<div><strong><code>${escapeHtml(item.rule_id)}</code> — ${escapeHtml(item.title)}</strong> <span class="muted">(${escapeHtml(item.location)})</span></div>` +
+              `<span class="pill ${sevPill}">${escapeHtml(String(item.severity || "").toUpperCase())}</span>` +
+              `</div>` +
+              `<div class="form-grid" style="margin-top:10px; margin-bottom:0;">` +
+              `<div><strong style="color:#7dd3fc;">Tehdit Senaryosu</strong><p class="muted" style="margin-top:4px;">${escapeHtml(item.threat_scenario)}</p></div>` +
+              `<div><strong style="color:#fca5a5;">Nereye Erişilebilir / Ne Değiştirilebilir?</strong>` +
+              `<p class="muted" style="margin-top:4px;"><strong>Okunabilir Veri:</strong> ${escapeHtml(imp.readable_data || "-")}<br/>` +
+              `<strong>Değiştirilebilir Varlık:</strong> ${escapeHtml(imp.modifiable_assets || "-")}<br/>` +
+              `<strong>Yetki Alanı:</strong> ${escapeHtml(imp.affected_privilege_scope || "-")}</p></div>` +
+              `<div><strong style="color:#86efac;">Nasıl Kapatılır?</strong><ul class="muted" style="margin-top:4px; padding-left:16px;">${stepsHtml}</ul>${codeBlock}</div>` +
+              `</div>` +
+              `</div>`
+            );
+          })
+          .join("");
+      } catch (_) {
+        sec.style.display = "none";
       }
     }
 

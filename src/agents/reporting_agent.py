@@ -12,6 +12,7 @@ from src.agents.base import AgentResult, BaseAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
 from src.core.policy import PolicyGate
+from src.reporting.impact_remediation import ImpactRemediationEngine
 from src.reporting.sarif_exporter import SarifReportExporter
 
 REPORTING_SYSTEM_PROMPT = (
@@ -283,6 +284,49 @@ class ReportingAgent(BaseAgent):
                 lines.append(
                     f"| `{_escape_md_cell(rule_id)}` | {status_label} | {trust} | {updated_at} | {content} |"
                 )
+
+        impact_analysis = ImpactRemediationEngine().analyze_findings(
+            verified_findings,
+            target=target,
+        )
+        if impact_analysis.get("analyzed_count", 0) > 0:
+            lines.extend(
+                [
+                    "",
+                    "## 7. Tehdit Senaryosu, Veri/Yetki Etkisi & Düzeltme Planı",
+                    "",
+                ]
+            )
+            compound_risks = impact_analysis.get("compound_risks") or []
+            if compound_risks:
+                lines.append("### Bileşik Risk Korelasyonu")
+                lines.append("")
+                for comp in compound_risks:
+                    lines.append(
+                        f"- **[{str(comp.get('severity', 'high')).upper()}] {comp.get('title')}:** "
+                        f"{comp.get('description')} *(Öncelikli Aksiyon: {comp.get('priority_action')})*"
+                    )
+                lines.append("")
+
+            for item in impact_analysis.get("items", [])[:15]:
+                impact = item.get("data_and_access_impact", {})
+                remed = item.get("remediation_plan", {})
+                lines.extend(
+                    [
+                        f"### `{item['rule_id']}` ({item['severity'].upper()}) — `{item['location']}`",
+                        "",
+                        f"- **Tehdit Senaryosu:** {item['threat_scenario']}",
+                        f"- **Erişilebilecek Veriler:** {impact.get('readable_data', '-')}",
+                        f"- **Değiştirilebilecek Varlıklar:** {impact.get('modifiable_assets', '-')}",
+                        f"- **Etkilenen Yetki Alanı:** {impact.get('affected_privilege_scope', '-')}",
+                        "- **Düzeltme Adımları:**",
+                    ]
+                )
+                for step in remed.get("steps", []):
+                    lines.append(f"  - {step}")
+                code_ex = remed.get("secure_code_example")
+                if code_ex:
+                    lines.extend(["", "```", str(code_ex), "```", ""])
 
         lines.append("")
         return "\n".join(lines)

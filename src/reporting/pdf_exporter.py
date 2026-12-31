@@ -14,6 +14,7 @@ from fpdf.fonts import FontFace
 
 from src.core.security_guard import SecurityGuard
 from src.reporting.compliance_mapper import ComplianceMapper
+from src.reporting.impact_remediation import ImpactRemediationEngine
 from src.reporting.sarif_exporter import SarifReportExporter
 
 _FONT_CANDIDATES: tuple[tuple[str, str], ...] = (
@@ -463,6 +464,39 @@ class PdfReportExporter:
             if len(mitre_rows) > 1:
                 mitre_rows[0][1] = "Bulgu Sayısı"
                 self._render_table(pdf, font_family, mitre_rows)
+                pdf.ln(2)
+
+        # --- 6. Threat & Impact Summary (if not already embedded in Markdown) ---
+        if (
+            extracted_findings
+            and "Tehdit Senaryosu, Veri/Yetki Etkisi" not in redacted_md
+        ):
+            impact_data = ImpactRemediationEngine(
+                security_guard=self.security_guard
+            ).analyze_findings(extracted_findings, target=target_val)
+            if impact_data.get("analyzed_count", 0) > 0:
+                pdf.ln(4)
+                pdf.set_font(font_family, "B", 12)
+                pdf.set_text_color(15, 23, 42)
+                pdf.multi_cell(
+                    0,
+                    7,
+                    pdf.safe_text("Tehdit Senaryosu, Veri/Yetki Etkisi & Düzeltme Planı"),
+                )
+                y_imp = pdf.get_y()
+                pdf.set_draw_color(14, 165, 233)
+                pdf.line(14, y_imp, 196, y_imp)
+                pdf.ln(3)
+                impact_rows = [["Kural ID", "Önem", "Etkilenen Veri / Yetki", "Öncelikli Düzeltme"]] + [
+                    [
+                        item["rule_id"],
+                        item["severity"].upper(),
+                        item["data_and_access_impact"].get("affected_privilege_scope", "-"),
+                        (item["remediation_plan"].get("steps") or ["-"])[0],
+                    ]
+                    for item in impact_data.get("items", [])[:12]
+                ]
+                self._render_table(pdf, font_family, impact_rows)
                 pdf.ln(2)
 
         output = pdf.output()

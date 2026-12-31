@@ -39,6 +39,7 @@ from src.core.scheduler import MIN_INTERVAL_MINUTES, ScanScheduler, ScheduleReco
 from src.core.security_guard import SecurityGuard, SecurityGuardError
 from src.reporting.analytics import SecurityAnalytics
 from src.reporting.diff_engine import ReportDiffEngine
+from src.reporting.impact_remediation import ImpactRemediationEngine
 from src.reporting.pdf_exporter import PdfReportExporter
 from src.reporting.sarif_exporter import SarifReportExporter
 from src.tools.base import ToolRegistry
@@ -1304,6 +1305,31 @@ def create_app(
                 "Content-Disposition": f'attachment; filename="{sarif_filename}"',
             },
         )
+
+    @application.get("/api/reports/{report_name:path}/impact")
+    def get_report_impact_remediation(report_name: str) -> dict[str, Any]:
+        report_file = _safe_resolve_report(reports_path, report_name)
+        if report_file.suffix.lower() not in {".md", ".json"}:
+            raise HTTPException(
+                status_code=400,
+                detail="Etki ve düzeltme analizi yalnızca .md ve .json raporları için desteklenir.",
+            )
+
+        audit_logger, _, _ = _get_services()
+        engine = ImpactRemediationEngine(security_guard=SecurityGuard())
+        analysis = engine.analyze_report_file(report_file)
+
+        audit_logger.log_event(
+            agent_name="web_dashboard",
+            action="impact_analysis",
+            target=report_file.name,
+            status="COMPLETED",
+            details={
+                "analyzed_count": analysis["analyzed_count"],
+                "compound_risks": len(analysis["compound_risks"]),
+            },
+        )
+        return analysis
 
     @application.get("/api/reports/{filename:path}/download")
     def download_report(filename: str) -> FileResponse:

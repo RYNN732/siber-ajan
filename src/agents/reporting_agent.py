@@ -256,12 +256,13 @@ class ReportingAgent(BaseAgent):
                 "- Mevcut bulgu bulunmamaktadır; CI/CD hattında statik kod analizini düzenli olarak sürdürün."
             )
 
+        next_section_num = 6
         if historical_context:
             recurring_set = set(recurring_rule_ids)
             lines.extend(
                 [
                     "",
-                    "## 6. Geçmiş Bulgularla Karşılaştırma",
+                    f"## {next_section_num}. Geçmiş Bulgularla Karşılaştırma",
                     "",
                     (
                         f"Bilgi tabanında bu hedef için **{len(historical_context)} önceki kayıt** "
@@ -284,6 +285,7 @@ class ReportingAgent(BaseAgent):
                 lines.append(
                     f"| `{_escape_md_cell(rule_id)}` | {status_label} | {trust} | {updated_at} | {content} |"
                 )
+            next_section_num += 1
 
         impact_analysis = ImpactRemediationEngine().analyze_findings(
             verified_findings,
@@ -293,7 +295,7 @@ class ReportingAgent(BaseAgent):
             lines.extend(
                 [
                     "",
-                    "## 7. Tehdit Senaryosu, Veri/Yetki Etkisi & Düzeltme Planı",
+                    f"## {next_section_num}. Tehdit Senaryosu, Veri/Yetki Etkisi & Düzeltme Planı",
                     "",
                 ]
             )

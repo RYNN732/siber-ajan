@@ -111,6 +111,10 @@ _SQL_KEYWORD_RE = re.compile(
     r"\b(?:SELECT\b.+\bFROM|INSERT\s+INTO|UPDATE\b.+\bSET|DELETE\s+FROM|DROP\s+TABLE|UNION\s+SELECT)\b",
     re.IGNORECASE | re.DOTALL,
 )
+_EXECUTE_SQL_HINT_RE = re.compile(
+    r"\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|UNION|WHERE)\b",
+    re.IGNORECASE,
+)
 
 _FALLBACK_PY_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = (
     (
@@ -145,7 +149,7 @@ _FALLBACK_PY_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = 
         "PY-SQL-INJECTION",
         "high",
         re.compile(
-            r"""f["'][^"']*\b(?:SELECT\b.+\bFROM|INSERT\s+INTO|UPDATE\b.+\bSET|DELETE\s+FROM)\b[^"']*\{""",
+            r"""(?:\.\s*execute(?:many|script)?\s*\(\s*f["']|\bf["'][^\r\n]*\b(?:SELECT\b.+\bFROM|INSERT\s+INTO|UPDATE\b.+\bSET|DELETE\s+FROM)\b[^\r\n]*\{)""",
             re.IGNORECASE,
         ),
         "Dynamic SQL query constructed with f-string interpolation enables SQL Injection.",
@@ -321,23 +325,42 @@ class _PythonSecurityVisitor(ast.NodeVisitor):
         return " ".join(parts)
 
     @classmethod
-    def _is_dynamic_sql_expr(cls, node: ast.AST) -> bool:
-        """Return True if ``node`` constructs a SQL statement dynamically via f-string, concat, %, or .format."""
-        is_dynamic = False
+    def _is_dynamic_expr(cls, node: ast.AST) -> bool:
         if isinstance(node, ast.JoinedStr):
-            is_dynamic = any(isinstance(v, ast.FormattedValue) for v in node.values)
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
-            is_dynamic = True
-        elif (
+            return any(isinstance(v, ast.FormattedValue) for v in node.values)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            return True
+        if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "format"
         ):
-            is_dynamic = True
-        if not is_dynamic:
+            return True
+        return False
+
+    @classmethod
+    def _is_dynamic_sql_expr(cls, node: ast.AST, *, in_execute_call: bool = False) -> bool:
+        """Return True if ``node`` constructs a SQL statement dynamically via f-string, concat, %, or .format."""
+        if not cls._is_dynamic_expr(node):
             return False
         combined_text = cls._extract_string_literals(node)
-        return bool(_SQL_KEYWORD_RE.search(combined_text))
+        if _SQL_KEYWORD_RE.search(combined_text):
+            return True
+        if in_execute_call and _EXECUTE_SQL_HINT_RE.search(combined_text):
+            return True
+        return False
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        line_no = getattr(node, "lineno", 1)
+        if isinstance(node.op, ast.Add) and isinstance(node.target, ast.Name):
+            combined_text = self._extract_string_literals(node.value)
+            if (
+                node.target.id in self._dynamic_sql_vars
+                or _SQL_KEYWORD_RE.search(combined_text)
+                or _EXECUTE_SQL_HINT_RE.search(combined_text)
+            ):
+                self._dynamic_sql_vars[node.target.id] = line_no
+        self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         line_no = getattr(node, "lineno", 1)
@@ -508,9 +531,20 @@ class _PythonSecurityVisitor(ast.NodeVisitor):
             "executemany",
             "executescript",
         ):
-            if node.args:
-                first_arg = node.args[0]
-                if self._is_dynamic_sql_expr(first_arg) and line_no not in self._reported_sql_lines:
+            sql_arg: ast.AST | None = node.args[0] if node.args else None
+            if sql_arg is None:
+                for kw in node.keywords:
+                    if kw.arg in ("sql", "query", "statement"):
+                        sql_arg = kw.value
+                        break
+            if sql_arg is not None:
+                is_vuln_direct = self._is_dynamic_sql_expr(sql_arg, in_execute_call=True)
+                is_vuln_var = (
+                    isinstance(sql_arg, ast.Name)
+                    and sql_arg.id in self._dynamic_sql_vars
+                    and self._dynamic_sql_vars[sql_arg.id] not in self._reported_sql_lines
+                )
+                if (is_vuln_direct or is_vuln_var) and line_no not in self._reported_sql_lines:
                     self._reported_sql_lines.add(line_no)
                     self._add_finding(
                         severity="high",
@@ -631,12 +665,13 @@ class CodeSecurityScanner(BaseTool):
         return findings
 
     def _scan_python_patterns(self, content: str, rel_file: str) -> list[dict[str, Any]]:
+        clean_content = content.lstrip("\ufeff")
         try:
-            tree = ast.parse(content, filename=rel_file)
+            tree = ast.parse(clean_content, filename=rel_file)
         except SyntaxError:
             # Safe line-based fallback for files with syntax errors
             fallback_findings: list[dict[str, Any]] = []
-            for line_no, line in enumerate(content.splitlines(), start=1):
+            for line_no, line in enumerate(clean_content.splitlines(), start=1):
                 stripped = line.lstrip()
                 if stripped.startswith("#"):
                     continue
@@ -777,7 +812,7 @@ class CodeSecurityScanner(BaseTool):
         for file_path in scanned_files:
             rel_file = file_path.relative_to(base_dir).as_posix()
             try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                content = file_path.read_text(encoding="utf-8-sig", errors="ignore").lstrip("\ufeff")
             except OSError:
                 continue
 

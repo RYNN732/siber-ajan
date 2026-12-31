@@ -306,8 +306,9 @@ class ConfigHardeningAuditor(BaseTool):
     @staticmethod
     def _audit_requirements(content: str, rel_file: str) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
-        for line_no, raw_line in enumerate(content.splitlines(), start=1):
-            line = raw_line.split("#", 1)[0].strip()
+        clean_content = content.lstrip("\ufeff")
+        for line_no, raw_line in enumerate(clean_content.splitlines(), start=1):
+            line = raw_line.lstrip("\ufeff").split("#", 1)[0].strip()
             if not line or line.startswith("-"):
                 continue
             if not _REQ_PINNED_RE.match(line):
@@ -420,7 +421,7 @@ class ConfigHardeningAuditor(BaseTool):
         for file_path, kind in config_files:
             rel_file = file_path.relative_to(base_dir).as_posix()
             try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                content = file_path.read_text(encoding="utf-8-sig", errors="ignore").lstrip("\ufeff")
             except OSError:
                 continue
 

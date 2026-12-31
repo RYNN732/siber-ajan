@@ -225,8 +225,8 @@ class DependencyVulnerabilityScanner(BaseTool):
 
     def _scan_requirements_txt(self, content: str, rel_file: str) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
-        for line_no, raw_line in enumerate(content.splitlines(), start=1):
-            line = raw_line.split("#", 1)[0].strip()
+        for line_no, raw_line in enumerate(content.lstrip("\ufeff").splitlines(), start=1):
+            line = raw_line.lstrip("\ufeff").split("#", 1)[0].strip()
             if not line or line.startswith("-"):
                 continue
 
@@ -420,7 +420,7 @@ class DependencyVulnerabilityScanner(BaseTool):
             try:
                 raw_bytes = file_path.read_bytes()
                 self._security_guard.check_size_limit(raw_bytes, label=rel_file)
-                content = raw_bytes.decode("utf-8", errors="ignore")
+                content = raw_bytes.decode("utf-8-sig", errors="ignore").lstrip("\ufeff")
             except (OSError, SecurityGuardError):
                 continue
 

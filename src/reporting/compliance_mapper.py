@@ -114,7 +114,7 @@ _RULE_PATTERNS: tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...] = (
     ),
     # SCA / Vulnerable & Unpinned Dependencies
     (
-        re.compile(r"SCA-|DEPS-|VULN[-_ ]?PKG|UNPINNED|OUTDATED|SBOM|CVE-", re.IGNORECASE),
+        re.compile(r"SCA-|DEPS?-|VULN[-_ ]?PKG|KNOWN[-_ ]?VULNERABLE|UNPINNED|OUTDATED|SBOM|CVE-", re.IGNORECASE),
         OWASP_A06,
         ("T1195",),
     ),

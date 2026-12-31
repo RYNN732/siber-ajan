@@ -211,8 +211,8 @@ class DependencySupplyChainAuditor(BaseTool):
         sbom_components: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
-        for line_no, raw_line in enumerate(content.splitlines(), start=1):
-            line = raw_line.split("#", 1)[0].strip()
+        for line_no, raw_line in enumerate(content.lstrip("\ufeff").splitlines(), start=1):
+            line = raw_line.lstrip("\ufeff").split("#", 1)[0].strip()
             if not line or line.startswith("-"):
                 continue
 
@@ -510,7 +510,7 @@ class DependencySupplyChainAuditor(BaseTool):
         for file_path, kind in manifests:
             rel_file = file_path.relative_to(base_dir).as_posix()
             try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                content = file_path.read_text(encoding="utf-8-sig", errors="ignore").lstrip("\ufeff")
             except OSError:
                 continue
 

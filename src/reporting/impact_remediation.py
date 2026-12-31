@@ -312,7 +312,7 @@ _CATEGORY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "hardcoded_secret",
     ),
-    (re.compile(r"SCA-|DEPS-|VULN[-_ ]?PKG|UNPINNED|OUTDATED|CVE-|\bCWE-1104\b", re.IGNORECASE), "sca_dependency"),
+    (re.compile(r"SCA-|DEPS?-|VULN[-_ ]?PKG|KNOWN[-_ ]?VULNERABLE|UNPINNED|OUTDATED|CVE-|\bCWE-1104\b", re.IGNORECASE), "sca_dependency"),
     (re.compile(r"SSL|TLS|CERT|CRYPTO|\bCWE-295\b", re.IGNORECASE), "ssl_crypto"),
     (re.compile(r"PICKLE|UNSERIALIZE|YAML[-_ ]?LOAD|DESERIAL|\bCWE-502\b", re.IGNORECASE), "deserialization"),
 )

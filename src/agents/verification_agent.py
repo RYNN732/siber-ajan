@@ -223,6 +223,7 @@ class VerificationAgent(BaseAgent):
             context.get("scan_path")
             or context.get("config_path")
             or context.get("cloud_path")
+            or context.get("deps_path")
             or context.get("forensics_path")
             or context.get("os_path")
             or context.get("report_path")

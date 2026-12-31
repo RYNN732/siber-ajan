@@ -19,6 +19,7 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.dependency_auditor import DependencySupplyChainAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_parser import PassiveReportParser
@@ -60,6 +61,8 @@ class OrchestratorAgent(BaseAgent):
             tool_registry.register(ForensicsArtifactAnalyzer(audit_logger=self.audit_logger))
         if "os_security_auditor" not in registered:
             tool_registry.register(OSSecurityAuditor(audit_logger=self.audit_logger))
+        if "dependency_supply_chain_auditor" not in registered:
+            tool_registry.register(DependencySupplyChainAuditor(audit_logger=self.audit_logger))
         self.tool_registry = tool_registry
 
         self.specialists: list[BaseAgent] = (
@@ -114,6 +117,7 @@ class OrchestratorAgent(BaseAgent):
         report_path = context.get("report_path")
         config_path = context.get("config_path")
         cloud_path = context.get("cloud_path")
+        deps_path = context.get("deps_path")
         forensics_path = context.get("forensics_path")
         os_path = context.get("os_path")
         task_text = str(context.get("task") or "").lower()
@@ -127,7 +131,7 @@ class OrchestratorAgent(BaseAgent):
             ):
                 needs_code_scan = True
 
-        needs_defensive_analysis = bool(report_path or config_path or cloud_path)
+        needs_defensive_analysis = bool(report_path or config_path or cloud_path or deps_path)
         if not needs_defensive_analysis and target:
             target_path = Path(str(target))
             if target_path.exists() and any(
@@ -147,6 +151,11 @@ class OrchestratorAgent(BaseAgent):
                     "kubernetes",
                     "k8s",
                     "container",
+                    "deps",
+                    "dependency",
+                    "bağımlılık",
+                    "sbom",
+                    "supply",
                 )
             ):
                 needs_defensive_analysis = True
@@ -209,6 +218,7 @@ class OrchestratorAgent(BaseAgent):
             or working_context.get("report_path")
             or working_context.get("config_path")
             or working_context.get("cloud_path")
+            or working_context.get("deps_path")
             or working_context.get("forensics_path")
             or working_context.get("os_path")
             or working_context.get("target")

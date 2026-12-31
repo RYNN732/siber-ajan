@@ -12,7 +12,7 @@ Kurallar:
 - OrchestratorAgent, src/main.py (--audit-os <yol>), src/web/app.py ve index.html (udit-os modu) entegrasyonunu yap.
 - 	ests/test_os_audit.py ile birim ve uçtan uca testleri yaz.
 
-## Aşama 13 – Bağımlılık ve Tedarik Zinciri (Dependency / Supply-Chain) Denetimi
+## Aşama 13 – Bağımlılık ve Tedarik Zinciri (Dependency / Supply-Chain) Denetimi [TAMAMLANDI]
 - src/tools/dependency_auditor.py (BaseTool):
   - equirements.txt, package.json, pyproject.toml dosyalarını salt okunur incele; sabitlenmemiş sürümleri, bilinen güvensiz/eski kalıpları ve riskli kurulum betiklerini (postinstall vb.) tespit et.
   - Basit bir SBOM (Software Bill of Materials) JSON özeti üret.

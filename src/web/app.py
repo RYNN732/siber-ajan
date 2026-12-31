@@ -21,6 +21,7 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.dependency_auditor import DependencySupplyChainAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_parser import PassiveReportParser
@@ -39,6 +40,7 @@ class RunAnalysisRequest(BaseModel):
         "audit-cloud",
         "forensics",
         "audit-os",
+        "audit-deps",
     ]
     path: str = Field(..., min_length=1, description="Local file or directory path to analyze.")
     multi_agent: bool = True
@@ -54,6 +56,7 @@ def _build_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(CloudContainerAuditor(audit_logger=audit_logger))
     registry.register(ForensicsArtifactAnalyzer(audit_logger=audit_logger))
     registry.register(OSSecurityAuditor(audit_logger=audit_logger))
+    registry.register(DependencySupplyChainAuditor(audit_logger=audit_logger))
     return registry
 
 
@@ -208,6 +211,7 @@ def create_app(
             "audit-cloud": "cloud_path",
             "forensics": "forensics_path",
             "audit-os": "os_path",
+            "audit-deps": "deps_path",
         }
         mode_to_tool = {
             "scan-code": "code_security_scanner",
@@ -216,6 +220,7 @@ def create_app(
             "audit-cloud": "cloud_container_auditor",
             "forensics": "forensics_artifact_analyzer",
             "audit-os": "os_security_auditor",
+            "audit-deps": "dependency_supply_chain_auditor",
         }
         mode_labels = {
             "scan-code": "Kaynak Kodu Güvenlik Taraması",
@@ -224,6 +229,7 @@ def create_app(
             "audit-cloud": "Bulut ve Container Güvenliği Denetimi",
             "forensics": "Dijital Adli Analiz & IOC Çıkarımı",
             "audit-os": "Linux & Windows İşletim Sistemi Sertleştirme Denetimi",
+            "audit-deps": "Bağımlılık ve Tedarik Zinciri (SBOM) Denetimi",
         }
 
         task_text = request.task or f"{mode_labels[request.mode]} ({target_path_str})"

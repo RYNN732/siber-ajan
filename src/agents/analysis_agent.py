@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from src.agents.base import AgentResult, BaseAgent
@@ -10,6 +11,7 @@ from src.core.llm_client import OmniRouteClient
 from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.dependency_auditor import DependencySupplyChainAuditor
 from src.tools.report_parser import PassiveReportParser
 
 
@@ -36,6 +38,8 @@ class DefensiveAnalysisAgent(BaseAgent):
             registry.register(ConfigHardeningAuditor(audit_logger=self.audit_logger))
         if "cloud_container_auditor" not in registered_names:
             registry.register(CloudContainerAuditor(audit_logger=self.audit_logger))
+        if "dependency_supply_chain_auditor" not in registered_names:
+            registry.register(DependencySupplyChainAuditor(audit_logger=self.audit_logger))
 
     @property
     def name(self) -> str:
@@ -49,31 +53,32 @@ class DefensiveAnalysisAgent(BaseAgent):
         report_path = context.get("report_path")
         config_path = context.get("config_path")
         cloud_path = context.get("cloud_path")
+        deps_path = context.get("deps_path")
         task = str(
             context.get("task")
-            or "Defensive passive report / configuration / cloud-container analysis"
+            or "Defensive passive report / configuration / cloud / dependency analysis"
         )
 
-        if not report_path and not config_path and not cloud_path:
+        if not report_path and not config_path and not cloud_path and not deps_path:
             self.audit_logger.log_event(
                 agent_name=self.name,
                 action="execute",
                 target="none",
                 status="SKIPPED",
                 details={
-                    "reason": "Neither report_path, config_path, nor cloud_path provided in context."
+                    "reason": "Neither report_path, config_path, cloud_path, nor deps_path provided."
                 },
             )
             return AgentResult(
                 agent_name=self.name,
                 task=task,
                 status="SKIPPED",
-                summary="Analiz edilecek rapor, yapılandırma veya bulut yolu verilmediği için ajan atlandı.",
+                summary="Analiz edilecek rapor, yapılandırma, bulut veya bağımlılık yolu verilmediği için ajan atlandı.",
                 findings=[],
                 metadata={"reason": "missing_defensive_target_path"},
             )
 
-        target_label = str(report_path or config_path or cloud_path)
+        target_label = str(report_path or config_path or cloud_path or deps_path)
         self.audit_logger.log_event(
             agent_name=self.name,
             action="execute",
@@ -83,6 +88,7 @@ class DefensiveAnalysisAgent(BaseAgent):
                 "report_path": report_path,
                 "config_path": config_path,
                 "cloud_path": cloud_path,
+                "deps_path": deps_path,
                 "task": task,
             },
         )
@@ -90,6 +96,7 @@ class DefensiveAnalysisAgent(BaseAgent):
         combined_findings: list[dict[str, Any]] = []
         tools_executed: list[str] = []
         raw_outputs: list[str] = []
+        sbom_summary: dict[str, Any] | None = None
         total_duration_ms = 0
 
         plan: list[tuple[str, str]] = []
@@ -99,6 +106,8 @@ class DefensiveAnalysisAgent(BaseAgent):
             plan.append(("config_hardening_auditor", str(config_path)))
         if cloud_path:
             plan.append(("cloud_container_auditor", str(cloud_path)))
+        if deps_path:
+            plan.append(("dependency_supply_chain_auditor", str(deps_path)))
 
         for tool_name, path_arg in plan:
             try:
@@ -146,6 +155,13 @@ class DefensiveAnalysisAgent(BaseAgent):
             total_duration_ms += tool_result.duration_ms
             if tool_result.raw_output:
                 raw_outputs.append(tool_result.raw_output)
+                if tool_name == "dependency_supply_chain_auditor":
+                    try:
+                        parsed_sbom = json.loads(tool_result.raw_output)
+                        if isinstance(parsed_sbom, dict):
+                            sbom_summary = parsed_sbom
+                    except json.JSONDecodeError:
+                        pass
             combined_findings.extend(
                 {**finding, "source_agent": self.name, "source_tool": tool_name}
                 for finding in tool_result.findings
@@ -176,6 +192,8 @@ class DefensiveAnalysisAgent(BaseAgent):
                 "report_path": report_path,
                 "config_path": config_path,
                 "cloud_path": cloud_path,
+                "deps_path": deps_path,
+                "sbom": sbom_summary,
                 "tools_executed": tools_executed,
                 "duration_ms": total_duration_ms,
                 "findings_count": len(combined_findings),

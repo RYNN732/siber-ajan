@@ -26,6 +26,7 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.dependency_auditor import DependencySupplyChainAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_parser import PassiveReportParser
@@ -76,7 +77,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-12 Multi-Agent, Defensive, Cloud, Forensics, OS, Memory & Web)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-13 Multi-Agent, Defensive, Cloud, Forensics, OS, Deps, Memory & Web)"
     )
     parser.add_argument(
         "--target",
@@ -123,6 +124,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="audit_os",
         help="Local file or directory for read-only Linux/Windows OS hardening & PowerShell script audit.",
+    )
+    parser.add_argument(
+        "--audit-deps",
+        default=None,
+        dest="audit_deps",
+        help="Local file or directory for read-only dependency & supply-chain audit (requirements.txt, package.json, pyproject.toml) + SBOM.",
     )
     parser.add_argument(
         "--multi-agent",
@@ -243,6 +250,7 @@ def _build_tool_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(CloudContainerAuditor(audit_logger=audit_logger))
     registry.register(ForensicsArtifactAnalyzer(audit_logger=audit_logger))
     registry.register(OSSecurityAuditor(audit_logger=audit_logger))
+    registry.register(DependencySupplyChainAuditor(audit_logger=audit_logger))
     return registry
 
 
@@ -258,11 +266,12 @@ def _run_multi_agent_mode(
         or args.audit_cloud
         or args.forensics
         or args.audit_os
+        or args.audit_deps
     )
     if not has_local_input and not (args.target and args.task):
         parser.error(
             "With --multi-agent, provide --scan-code, --analyze-report, --audit-config, "
-            "--audit-cloud, --forensics, --audit-os, or both --target and --task."
+            "--audit-cloud, --forensics, --audit-os, --audit-deps, or both --target and --task."
         )
 
     validated_target: str | None = None
@@ -305,6 +314,8 @@ def _run_multi_agent_mode(
         default_task_parts.append(f"digital forensics & IOC inspection ({args.forensics})")
     if args.audit_os:
         default_task_parts.append(f"Linux/Windows OS hardening audit ({args.audit_os})")
+    if args.audit_deps:
+        default_task_parts.append(f"dependency & supply-chain audit ({args.audit_deps})")
     default_task = (
         "Multi-agent " + " & ".join(default_task_parts)
         if default_task_parts
@@ -318,6 +329,7 @@ def _run_multi_agent_mode(
         "cloud_path": args.audit_cloud,
         "forensics_path": args.forensics,
         "os_path": args.audit_os,
+        "deps_path": args.audit_deps,
         "target": (
             validated_target
             or args.scan_code
@@ -326,6 +338,7 @@ def _run_multi_agent_mode(
             or args.audit_cloud
             or args.forensics
             or args.audit_os
+            or args.audit_deps
         ),
         "task": args.task or default_task,
         "output_dir": args.output_dir,
@@ -596,10 +609,22 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             task_label="Linux & Windows OS Hardening Audit",
         )
 
+    if args.audit_deps:
+        return _run_tool_and_report_mode(
+            args,
+            audit_logger,
+            tool_name="dependency_supply_chain_auditor",
+            target_path=args.audit_deps,
+            action_name="dependency_audit_report",
+            report_prefix="deps_audit",
+            report_title="Bağımlılık ve Tedarik Zinciri Güvenlik Raporu",
+            task_label="Dependency & Supply-Chain Audit",
+        )
+
     if not args.target or not args.task:
         parser.error(
             "Provide --web, --scan-code, --analyze-report, --audit-config, --audit-cloud, "
-            "--forensics, --audit-os, --memory-search, or both --target and --task."
+            "--forensics, --audit-os, --audit-deps, --memory-search, or both --target and --task."
         )
 
     scope_guard = ScopeGuard.from_env()

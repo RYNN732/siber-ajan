@@ -283,7 +283,8 @@ class ReportingAgent(BaseAgent):
     def execute(self, context: dict[str, Any]) -> AgentResult:
         all_findings: list[dict[str, Any]] = list(context.get("findings", []))
         target = str(
-            context.get("scan_path")
+            context.get("full_audit_path")
+            or context.get("scan_path")
             or context.get("report_path")
             or context.get("config_path")
             or context.get("cloud_path")
@@ -295,6 +296,7 @@ class ReportingAgent(BaseAgent):
         )
         task = str(context.get("task") or "Multi-agent security assessment")
         output_dir = Path(context.get("output_dir") or "reports")
+        export_json = bool(context.get("export_json", False))
         executed_agents: list[str] = list(context.get("executed_agents", []))
         if self.name not in executed_agents:
             executed_agents.append(self.name)
@@ -363,13 +365,39 @@ class ReportingAgent(BaseAgent):
             recurring_rule_ids=recurring_rule_ids,
         )
 
+        json_report_path: Path | None = None
         try:
             output_dir.mkdir(parents=True, exist_ok=True)
             target_label = Path(target).name or target
             safe_slug = _sanitize_slug(target_label)
             timestamp_slug = now.strftime("%Y%m%dT%H%M%SZ")
-            report_path = output_dir / f"multi_agent_report_{safe_slug}_{timestamp_slug}.md"
+            report_prefix = "full_audit_report" if context.get("full_audit") else "multi_agent_report"
+            report_path = output_dir / f"{report_prefix}_{safe_slug}_{timestamp_slug}.md"
             report_path.write_text(markdown_content, encoding="utf-8")
+
+            if export_json:
+                json_report_path = output_dir / f"{report_prefix}_{safe_slug}_{timestamp_slug}.json"
+                json_payload = {
+                    "generated_at_utc": generated_at,
+                    "target": target,
+                    "task": task,
+                    "full_audit": bool(context.get("full_audit", False)),
+                    "executed_agents": executed_agents,
+                    "executive_summary": executive_narrative,
+                    "verification_summary": verification_summary,
+                    "risk_distribution": risk_distribution,
+                    "verified_count": len(verified_findings),
+                    "false_positive_count": len(false_positives),
+                    "verified_findings": verified_findings,
+                    "false_positives": false_positives,
+                    "historical_context": historical_context,
+                    "recurring_rule_ids": recurring_rule_ids,
+                    "markdown_report_path": str(report_path),
+                }
+                json_report_path.write_text(
+                    json.dumps(json_payload, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
         except OSError as exc:
             self.audit_logger.log_event(
                 agent_name=self.name,
@@ -394,6 +422,7 @@ class ReportingAgent(BaseAgent):
             status="COMPLETED",
             details={
                 "report_path": str(report_path),
+                "json_report_path": str(json_report_path) if json_report_path else None,
                 "verified_count": len(verified_findings),
                 "false_positive_count": len(false_positives),
                 "risk_distribution": risk_distribution,
@@ -414,6 +443,7 @@ class ReportingAgent(BaseAgent):
             findings=verified_findings,
             metadata={
                 "report_path": str(report_path),
+                "json_report_path": str(json_report_path) if json_report_path else None,
                 "verified_count": len(verified_findings),
                 "false_positive_count": len(false_positives),
                 "risk_distribution": risk_distribution,

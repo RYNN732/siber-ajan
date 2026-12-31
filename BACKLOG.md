@@ -19,7 +19,7 @@ Kurallar:
 - OrchestratorAgent, src/main.py (--audit-deps <yol>), src/web/app.py ve index.html (udit-deps modu) entegrasyonunu yap.
 - 	ests/test_deps.py ile doğrula.
 
-## Aşama 14 – Kapsamlı Tek Tık Denetim (Full Audit) & Rapor Dışa Aktarma
+## Aşama 14 – Kapsamlı Tek Tık Denetim (Full Audit) & Rapor Dışa Aktarma [TAMAMLANDI]
 - OrchestratorAgent içine tek bir proje klasörü verildiğinde uygun tüm savunma araçlarını (Kod + Config + Bulut + Bağımlılık) tek seferde çalıştırıp birleşik rapor üreten ull-audit akışı ekle.
 - ReportingAgent içine Markdown'a ek olarak --export-json ve web panelinden tek tıkla rapor indirme (GET /api/reports/{filename}/download) özelliği ekle.
 - 	ests/test_full_audit.py ile doğrula.

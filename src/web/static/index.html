@@ -490,6 +490,7 @@
           <div>
             <label for="run-mode">Analiz Türü</label>
             <select id="run-mode" name="mode">
+              <option value="full-audit">Kapsamlı Tek Tık Denetim (Full Audit: Kod + Config + Bulut + Bağımlılık)</option>
               <option value="scan-code">Kod Tarama (SAST)</option>
               <option value="audit-config">Yapılandırma Denetimi (Hardening)</option>
               <option value="analyze-report">Pasif Rapor / Log Analizi</option>
@@ -512,6 +513,10 @@
           <input type="checkbox" id="run-multi-agent" checked />
           <span>Çoklu Ajan Orkestrasyonunu Kullan (Uzman Ajan → VerificationAgent → ReportingAgent)</span>
         </label>
+        <label class="checkbox-row" style="margin-top: -8px;">
+          <input type="checkbox" id="run-export-json" />
+          <span>Raporu JSON formatında da dışa aktar (--export-json)</span>
+        </label>
         <button type="submit" class="btn" id="run-submit-btn">Analizi Başlat</button>
       </form>
       <div id="run-alert" class="alert"></div>
@@ -521,7 +526,10 @@
     <section id="panel-reports" class="panel">
       <div class="section-header">
         <h2>Üretilen Güvenlik Raporları</h2>
-        <button class="btn-secondary" id="refresh-reports-btn" type="button">Yenile</button>
+        <div style="display:flex; gap:8px;">
+          <a class="btn-secondary" id="download-report-btn" style="display:none; text-decoration:none;" href="#" download>Raporu İndir</a>
+          <button class="btn-secondary" id="refresh-reports-btn" type="button">Yenile</button>
+        </div>
       </div>
       <div class="reports-layout">
         <div class="report-list" id="report-list">
@@ -669,7 +677,11 @@
 
     async function viewReport(filename) {
       const viewer = document.getElementById("report-viewer");
+      const downloadBtn = document.getElementById("download-report-btn");
       viewer.innerHTML = '<p class="muted">Rapor yükleniyor...</p>';
+      if (downloadBtn) {
+        downloadBtn.style.display = "none";
+      }
       try {
         const res = await fetch(`/api/reports/${encodeURIComponent(filename)}`);
         const data = await res.json();
@@ -681,6 +693,11 @@
         pre.textContent = data.content;
         viewer.innerHTML = "";
         viewer.appendChild(pre);
+        if (downloadBtn) {
+          downloadBtn.href = `/api/reports/${encodeURIComponent(filename)}/download`;
+          downloadBtn.setAttribute("download", filename);
+          downloadBtn.style.display = "inline-block";
+        }
       } catch (err) {
         viewer.innerHTML = `<p class="muted">Hata: ${escapeHtml(err.message)}</p>`;
       }
@@ -758,6 +775,7 @@
       const path = document.getElementById("run-path").value.trim();
       const task = document.getElementById("run-task").value.trim() || null;
       const multiAgent = document.getElementById("run-multi-agent").checked;
+      const exportJson = document.getElementById("run-export-json").checked;
 
       btn.disabled = true;
       btn.textContent = "Çalıştırılıyor...";
@@ -767,7 +785,7 @@
         const res = await fetch("/api/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode, path, task, multi_agent: multiAgent }),
+          body: JSON.stringify({ mode, path, task, multi_agent: multiAgent, export_json: exportJson }),
         });
         const data = await res.json();
         if (!res.ok) {

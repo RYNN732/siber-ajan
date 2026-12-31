@@ -13,18 +13,19 @@
 - **Aşama 11 (Dijital Adli Analiz & IOC Çıkarımı):** Tamamlandı ve doğrulandı (`ForensicsArtifactAnalyzer` — MD5/SHA-1/SHA-256, magic bytes uyuşmazlığı, Shannon entropi, IOC çıkarımı; `DigitalForensicsAgent`, `--forensics` ve Web `forensics` modu).
 - **Aşama 12 (Linux & Windows Savunma / Sistem Sertleştirme Denetimi):** Tamamlandı ve doğrulandı (`OSSecurityAuditor` — Linux `sysctl.conf`/`sudoers`/`cron` & Windows PowerShell/Registry/Secpol; `OSSecurityAgent`, `--audit-os` ve Web `audit-os` modu).
 - **Aşama 13 (Bağımlılık ve Tedarik Zinciri Denetimi + SBOM):** Tamamlandı ve doğrulandı (`DependencySupplyChainAuditor` — `requirements.txt`/`package.json`/`pyproject.toml`, sabitlenmemiş sürüm, riskli paket/install betiği, SimpleSBOM JSON; `--audit-deps` ve Web `audit-deps` modu).
+- **Aşama 14 (Kapsamlı Tek Tık Denetim & Rapor Dışa Aktarma):** Tamamlandı ve doğrulandı (`OrchestratorAgent` `full-audit` akışı: Kod + Config + Bulut + Bağımlılık tek seferde birleşik rapor; `ReportingAgent` `--export-json` yapısal JSON dışa aktarımı; Web panelinde `full-audit` modu ve `GET /api/reports/{filename}/download` tek tık indirme).
 
 ## Klasör Yapısı
 
 ```text
 siber-ajan/
 ├── .env.example                 # OmniRoute (DEFAULT/FAST/STRONG_MODEL) ve kapsam (ALLOWED_TARGETS) şablonu
-├── BACKLOG.md                   # Kalan geliştirme aşamaları listesi
+├── BACKLOG.md                   # Geliştirme aşamaları takip listesi
 ├── PROJECT_STATE.md             # Proje durum ve mimari özeti
-├── requirements.txt             # Python 3.11 bağımlılıkları
+├── requirements.txt             # Python 3.11 bağımlılıkları (openai, pydantic, dotenv, pytest, fastapi, uvicorn, httpx, PyYAML)
 ├── src/
 │   ├── __init__.py
-│   ├── main.py                  # CLI (--target/--task, --scan-code, --analyze-report, --audit-config, --audit-cloud, --forensics, --audit-os, --audit-deps, --multi-agent, --memory-search, --web)
+│   ├── main.py                  # CLI (--target/--task, --full-audit, --export-json, --scan-code, --analyze-report, --audit-config, --audit-cloud, --forensics, --audit-os, --audit-deps, --multi-agent, --memory-search, --web)
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── audit.py             # SQLite tabanlı UTC AuditLogger + get_total_tokens_logged()
@@ -49,13 +50,13 @@ siber-ajan/
 │   │   ├── forensics_agent.py   # DigitalForensicsAgent (adli dosya inceleme & IOC uzman ajanı)
 │   │   ├── os_agent.py          # OSSecurityAgent (Linux & Windows OS sertleştirme uzman ajanı)
 │   │   ├── verification_agent.py# VerificationAgent (tier="fast", yanlış pozitif eleme & KnowledgeBase kaydı)
-│   │   ├── reporting_agent.py   # ReportingAgent (tier="strong", Türkçe Markdown rapor + Geçmiş Bulgularla Karşılaştırma)
-│   │   └── orchestrator.py      # OrchestratorAgent (hafıza sorgusu + uzman seçimi + toplam token özeti)
+│   │   ├── reporting_agent.py   # ReportingAgent (tier="strong", Türkçe Markdown + --export-json + Geçmiş Karşılaştırma)
+│   │   └── orchestrator.py      # OrchestratorAgent (hafıza sorgusu + uzman seçimi + full-audit + toplam token özeti)
 │   └── web/
 │       ├── __init__.py
-│       ├── app.py               # Yalnızca 127.0.0.1 yerel FastAPI uygulaması (7 araç)
+│       ├── app.py               # Yalnızca 127.0.0.1 yerel FastAPI uygulaması (7 araç, full-audit, /download)
 │       └── static/
-│           └── index.html       # Koyu tema (dark mode) tek sayfa Türkçe yönetim paneli
+│           └── index.html       # Koyu tema (dark mode) tek sayfa Türkçe yönetim paneli + tek tık rapor indirme
 ├── tests/
 │   ├── test_core.py
 │   ├── test_tools.py
@@ -67,7 +68,8 @@ siber-ajan/
 │   ├── test_cloud.py
 │   ├── test_forensics.py
 │   ├── test_os_audit.py
-│   └── test_deps.py             # DependencySupplyChainAuditor (SBOM), Orchestrator, CLI --audit-deps ve Web testleri
+│   ├── test_deps.py
+│   └── test_full_audit.py       # Full-audit orkestrasyon, --export-json ve /api/reports/{filename}/download testleri
 ├── logs/                        # Çalışma zamanı SQLite veritabanları (audit.db, memory.db)
 └── reports/                     # Üretilen Markdown/JSON güvenlik raporları
 ```
@@ -75,6 +77,10 @@ siber-ajan/
 ## Kullanılabilir CLI Komutları
 
 ```powershell
+# Kapsamlı Tek Tık Denetim (Kod + Config + Bulut + Bağımlılık) + JSON Dışa Aktarım (Aşama 14)
+.\.venv\Scripts\python.exe src\main.py --full-audit . --export-json
+
+# Tekil Uzman Modları
 .\.venv\Scripts\python.exe src\main.py --target 10.0.2.15 --task "Initial security assessment plan"
 .\.venv\Scripts\python.exe src\main.py --scan-code src --multi-agent
 .\.venv\Scripts\python.exe src\main.py --analyze-report path\to\scan.sarif --multi-agent
@@ -83,11 +89,12 @@ siber-ajan/
 .\.venv\Scripts\python.exe src\main.py --forensics path\to\artifact.bin --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-os path\to\os_exports --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-deps . --multi-agent
-.\.venv\Scripts\python.exe src\main.py --memory-search "DEP-NPM-INSTALL-SCRIPT"
+.\.venv\Scripts\python.exe src\main.py --memory-search "PY-EVAL"
+
+# Yerel Yönetim Paneli (yalnızca 127.0.0.1 üzerinde)
 .\.venv\Scripts\python.exe src\main.py --web --port 8000
 ```
 
-## Sıradaki Adımlar (BACKLOG.md)
+## Sıradaki Adım (Opsiyonel)
 
-- **Aşama 14:** Kapsamlı Tek Tık Denetim (`full-audit`) & JSON/dosya indirme desteği (`--export-json`, `/api/reports/{filename}/download`).
-- **Aşama 15 (Opsiyonel):** Mobil Güvenlik — `AndroidManifest.xml` statik denetimi (`--audit-android`).
+- **Aşama 15 (Opsiyonel):** Mobil Güvenlik — `AndroidManifest.xml` statik denetimi (`--audit-android`), yalnızca kullanıcı açıkça isterse.

@@ -9,7 +9,7 @@ from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from src.agents.orchestrator import OrchestratorAgent
@@ -34,6 +34,7 @@ class RunAnalysisRequest(BaseModel):
     """Request payload for triggering a local defensive analysis run."""
 
     mode: Literal[
+        "full-audit",
         "scan-code",
         "audit-config",
         "analyze-report",
@@ -44,6 +45,7 @@ class RunAnalysisRequest(BaseModel):
     ]
     path: str = Field(..., min_length=1, description="Local file or directory path to analyze.")
     multi_agent: bool = True
+    export_json: bool = False
     task: Optional[str] = None
     model: Optional[str] = None
 
@@ -205,6 +207,7 @@ def create_app(
         client = llm_client or OmniRouteClient(audit_logger=audit_logger)
 
         mode_to_context_key = {
+            "full-audit": "full_audit_path",
             "scan-code": "scan_path",
             "audit-config": "config_path",
             "analyze-report": "report_path",
@@ -223,6 +226,7 @@ def create_app(
             "audit-deps": "dependency_supply_chain_auditor",
         }
         mode_labels = {
+            "full-audit": "Kapsamlı Tek Tık Denetim (Full Audit)",
             "scan-code": "Kaynak Kodu Güvenlik Taraması",
             "audit-config": "Yapılandırma Sertleştirme Denetimi",
             "analyze-report": "Pasif Güvenlik Raporu / Log Analizi",
@@ -234,7 +238,7 @@ def create_app(
 
         task_text = request.task or f"{mode_labels[request.mode]} ({target_path_str})"
 
-        if request.multi_agent:
+        if request.multi_agent or request.mode == "full-audit":
             orchestrator = OrchestratorAgent(
                 llm_client=client,
                 audit_logger=audit_logger,
@@ -243,6 +247,8 @@ def create_app(
             )
             context: dict[str, Any] = {
                 mode_to_context_key[request.mode]: target_path_str,
+                "full_audit": request.mode == "full-audit",
+                "export_json": request.export_json,
                 "target": target_path_str,
                 "task": task_text,
                 "output_dir": str(reports_path),
@@ -253,6 +259,8 @@ def create_app(
                 raise HTTPException(status_code=500, detail=agent_result.summary)
 
             saved_path = Path(str(agent_result.metadata.get("report_path", "")))
+            json_raw = agent_result.metadata.get("json_report_path")
+            json_path = Path(str(json_raw)) if json_raw else None
             return {
                 "status": "SUCCESS",
                 "mode": request.mode,
@@ -260,6 +268,8 @@ def create_app(
                 "summary": agent_result.summary,
                 "report_filename": saved_path.name if saved_path.name else "",
                 "report_path": str(saved_path),
+                "json_report_filename": json_path.name if json_path else None,
+                "json_report_path": str(json_path) if json_path else None,
                 "verified_count": agent_result.metadata.get("verified_count", 0),
                 "false_positive_count": agent_result.metadata.get("false_positive_count", 0),
                 "risk_distribution": agent_result.metadata.get("risk_distribution", {}),
@@ -280,6 +290,7 @@ def create_app(
         report_res = reporter.execute(
             {
                 mode_to_context_key[request.mode]: target_path_str,
+                "export_json": request.export_json,
                 "target": target_path_str,
                 "task": task_text,
                 "findings": [
@@ -295,6 +306,8 @@ def create_app(
             raise HTTPException(status_code=500, detail=report_res.summary)
 
         saved_path = Path(str(report_res.metadata.get("report_path", "")))
+        json_raw = report_res.metadata.get("json_report_path")
+        json_path = Path(str(json_raw)) if json_raw else None
         return {
             "status": "SUCCESS",
             "mode": request.mode,
@@ -302,6 +315,8 @@ def create_app(
             "summary": report_res.summary,
             "report_filename": saved_path.name if saved_path.name else "",
             "report_path": str(saved_path),
+            "json_report_filename": json_path.name if json_path else None,
+            "json_report_path": str(json_path) if json_path else None,
             "verified_count": len(tool_result.findings),
             "false_positive_count": 0,
             "risk_distribution": report_res.metadata.get("risk_distribution", {}),
@@ -312,6 +327,20 @@ def create_app(
     def list_reports() -> dict[str, Any]:
         reports = _list_report_files(reports_path)
         return {"count": len(reports), "reports": reports}
+
+    @application.get("/api/reports/{filename:path}/download")
+    def download_report(filename: str) -> FileResponse:
+        report_file = _safe_resolve_report(reports_path, filename)
+        media_type = (
+            "application/json"
+            if report_file.suffix.lower() == ".json"
+            else "text/markdown; charset=utf-8"
+        )
+        return FileResponse(
+            path=report_file,
+            filename=report_file.name,
+            media_type=media_type,
+        )
 
     @application.get("/api/reports/{filename:path}")
     def get_report(filename: str) -> dict[str, Any]:

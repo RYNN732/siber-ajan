@@ -77,7 +77,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-13 Multi-Agent, Defensive, Cloud, Forensics, OS, Deps, Memory & Web)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-14 Full-Audit, Multi-Agent, Defensive & Web)"
     )
     parser.add_argument(
         "--target",
@@ -130,6 +130,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="audit_deps",
         help="Local file or directory for read-only dependency & supply-chain audit (requirements.txt, package.json, pyproject.toml) + SBOM.",
+    )
+    parser.add_argument(
+        "--full-audit",
+        default=None,
+        dest="full_audit",
+        help="Run a comprehensive one-click full audit (Code + Config + Cloud + Dependencies) on a project directory.",
+    )
+    parser.add_argument(
+        "--export-json",
+        action="store_true",
+        dest="export_json",
+        help="Also export a structured JSON report alongside the Markdown report.",
     )
     parser.add_argument(
         "--multi-agent",
@@ -267,11 +279,13 @@ def _run_multi_agent_mode(
         or args.forensics
         or args.audit_os
         or args.audit_deps
+        or args.full_audit
     )
     if not has_local_input and not (args.target and args.task):
         parser.error(
-            "With --multi-agent, provide --scan-code, --analyze-report, --audit-config, "
-            "--audit-cloud, --forensics, --audit-os, --audit-deps, or both --target and --task."
+            "With --multi-agent, provide --full-audit, --scan-code, --analyze-report, "
+            "--audit-config, --audit-cloud, --forensics, --audit-os, --audit-deps, "
+            "or both --target and --task."
         )
 
     validated_target: str | None = None
@@ -316,6 +330,8 @@ def _run_multi_agent_mode(
         default_task_parts.append(f"Linux/Windows OS hardening audit ({args.audit_os})")
     if args.audit_deps:
         default_task_parts.append(f"dependency & supply-chain audit ({args.audit_deps})")
+    if args.full_audit:
+        default_task_parts.append(f"comprehensive full audit ({args.full_audit})")
     default_task = (
         "Multi-agent " + " & ".join(default_task_parts)
         if default_task_parts
@@ -323,6 +339,8 @@ def _run_multi_agent_mode(
     )
 
     context = {
+        "full_audit": bool(args.full_audit),
+        "full_audit_path": args.full_audit,
         "scan_path": args.scan_code,
         "report_path": args.analyze_report,
         "config_path": args.audit_config,
@@ -330,8 +348,10 @@ def _run_multi_agent_mode(
         "forensics_path": args.forensics,
         "os_path": args.audit_os,
         "deps_path": args.audit_deps,
+        "export_json": bool(args.export_json),
         "target": (
             validated_target
+            or args.full_audit
             or args.scan_code
             or args.analyze_report
             or args.audit_config
@@ -351,6 +371,8 @@ def _run_multi_agent_mode(
         return 1
 
     print(f"[OK] {result.summary}")
+    if result.metadata.get("json_report_path"):
+        print(f"[OK] JSON report exported to: {result.metadata['json_report_path']}")
     return 0
 
 
@@ -534,7 +556,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     if args.memory_search is not None:
         return _run_memory_search_mode(args, audit_logger)
 
-    if args.multi_agent:
+    if args.multi_agent or args.full_audit:
         return _run_multi_agent_mode(args, audit_logger, parser)
 
     if args.scan_code:
@@ -623,8 +645,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if not args.target or not args.task:
         parser.error(
-            "Provide --web, --scan-code, --analyze-report, --audit-config, --audit-cloud, "
-            "--forensics, --audit-os, --audit-deps, --memory-search, or both --target and --task."
+            "Provide --web, --full-audit, --scan-code, --analyze-report, --audit-config, "
+            "--audit-cloud, --forensics, --audit-os, --audit-deps, --memory-search, "
+            "or both --target and --task."
         )
 
     scope_guard = ScopeGuard.from_env()

@@ -213,8 +213,43 @@ class OrchestratorAgent(BaseAgent):
     def execute(self, context: dict[str, Any]) -> AgentResult:
         """Run the orchestrated workflow and audit every stage."""
         working_context = dict(context)
+        is_full_audit = bool(working_context.get("full_audit")) or bool(
+            working_context.get("full_audit_path")
+        )
+        if is_full_audit:
+            project_path = str(
+                working_context.get("full_audit_path")
+                or working_context.get("scan_path")
+                or working_context.get("target")
+                or ""
+            ).strip()
+            if not project_path or not Path(project_path).exists():
+                error_msg = f"Full-audit proje yolu bulunamadı: '{project_path}'"
+                self.audit_logger.log_event(
+                    agent_name=self.name,
+                    action="orchestration",
+                    target=project_path or "unknown",
+                    status="FAILED",
+                    details={"error": error_msg, "full_audit": True},
+                )
+                return AgentResult(
+                    agent_name=self.name,
+                    task=str(working_context.get("task") or "Full defensive security audit"),
+                    status="FAILED",
+                    summary=error_msg,
+                    findings=[],
+                    metadata={"full_audit": True, "error": error_msg},
+                )
+            # Wire all four core defensive project domains (Kod + Config + Bulut + Bağımlılık)
+            working_context["full_audit"] = True
+            working_context["full_audit_path"] = project_path
+            for key in ("scan_path", "config_path", "cloud_path", "deps_path", "target"):
+                if not working_context.get(key):
+                    working_context[key] = project_path
+
         target = str(
-            working_context.get("scan_path")
+            working_context.get("full_audit_path")
+            or working_context.get("scan_path")
             or working_context.get("report_path")
             or working_context.get("config_path")
             or working_context.get("cloud_path")
@@ -224,7 +259,12 @@ class OrchestratorAgent(BaseAgent):
             or working_context.get("target")
             or "unknown"
         )
-        task = str(working_context.get("task") or f"Multi-agent security analysis ({target})")
+        default_task = (
+            f"Comprehensive full security audit ({target})"
+            if is_full_audit
+            else f"Multi-agent security analysis ({target})"
+        )
+        task = str(working_context.get("task") or default_task)
         working_context["task"] = task
 
         self.audit_logger.log_event(
@@ -411,6 +451,7 @@ class OrchestratorAgent(BaseAgent):
         )
 
         report_path = reporting_result.metadata.get("report_path", "")
+        json_report_path = reporting_result.metadata.get("json_report_path")
         verified_count = reporting_result.metadata.get("verified_count", 0)
         false_positive_count = reporting_result.metadata.get("false_positive_count", 0)
         risk_distribution = reporting_result.metadata.get("risk_distribution", {})
@@ -435,6 +476,7 @@ class OrchestratorAgent(BaseAgent):
             target=target,
             status="COMPLETED",
             details={
+                "full_audit": is_full_audit,
                 "executed_agents": executed_agents,
                 "skipped_agents": skipped_names,
                 "verified_count": verified_count,
@@ -442,6 +484,7 @@ class OrchestratorAgent(BaseAgent):
                 "total_tokens": total_token_usage["total_tokens"],
                 "token_usage": total_token_usage,
                 "report_path": report_path,
+                "json_report_path": json_report_path,
             },
         )
 
@@ -456,9 +499,11 @@ class OrchestratorAgent(BaseAgent):
             ),
             findings=reporting_result.findings,
             metadata={
+                "full_audit": is_full_audit,
                 "executed_agents": executed_agents,
                 "skipped_agents": skipped_names,
                 "report_path": report_path,
+                "json_report_path": json_report_path,
                 "verified_count": verified_count,
                 "false_positive_count": false_positive_count,
                 "risk_distribution": risk_distribution,

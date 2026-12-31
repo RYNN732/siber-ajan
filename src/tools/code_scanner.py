@@ -94,13 +94,19 @@ _SECRET_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = (
         "SECRET-HARDCODED-CREDENTIAL",
         "high",
         re.compile(
-            r"""(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|"""
-            r"""private[_-]?key|password|passwd|pwd|client[_-]?secret|db[_-]?password)\b"""
+            r"""(?i)\b([a-z0-9_]*?(?:api[_-]?key|secret(?:[_-]?key)?|"""
+            r"""(?:access|auth|admin|jwt|session|bearer|refresh)?[_-]?token|"""
+            r"""private[_-]?key|password|passwd|pwd))\b"""
             r"""\s*[:=]\s*["']([^"'\s]{6,})["']"""
         ),
-        "Hardcoded credential or API key assignment detected.",
+        "Hardcoded credential, secret, or token assignment detected.",
         "Move credentials out of source code into environment variables (.env) or a dedicated secret manager.",
     ),
+)
+
+_SQL_KEYWORD_RE = re.compile(
+    r"\b(?:SELECT\b.+\bFROM|INSERT\s+INTO|UPDATE\b.+\bSET|DELETE\s+FROM|DROP\s+TABLE|UNION\s+SELECT)\b",
+    re.IGNORECASE | re.DOTALL,
 )
 
 _FALLBACK_PY_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = (
@@ -124,6 +130,30 @@ _FALLBACK_PY_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = 
         re.compile(r"\bshell\s*=\s*True\b"),
         "Subprocess invocation with shell=True enables command injection.",
         "Use shell=False and pass command arguments as a list of strings.",
+    ),
+    (
+        "PY-OS-POPEN",
+        "high",
+        re.compile(r"\bos\.popen\s*\("),
+        "Use of os.popen() invokes a system shell and enables command injection.",
+        "Replace os.popen() with subprocess.run([...], shell=False) using an explicit argument list.",
+    ),
+    (
+        "PY-SQL-INJECTION",
+        "high",
+        re.compile(
+            r"""f["'][^"']*\b(?:SELECT\b.+\bFROM|INSERT\s+INTO|UPDATE\b.+\bSET|DELETE\s+FROM)\b[^"']*\{""",
+            re.IGNORECASE,
+        ),
+        "Dynamic SQL query constructed with f-string interpolation enables SQL Injection.",
+        "Use parameterized queries (e.g. cursor.execute('SELECT ... WHERE id = ?', (val,))).",
+    ),
+    (
+        "PY-FLASK-DEBUG-TRUE",
+        "high",
+        re.compile(r"\.run\s*\([^)]*\bdebug\s*=\s*True\b"),
+        "Web application runs with debug=True (interactive debugger / RCE risk).",
+        "Disable debug mode in production (debug=False) and control via environment config.",
     ),
     (
         "PY-PICKLE-LOADS",
@@ -162,6 +192,68 @@ class _PythonSecurityVisitor(ast.NodeVisitor):
         self.rel_file = rel_file
         self.findings: list[dict[str, Any]] = []
         self._imported_symbols: dict[str, str] = {}
+        self._dynamic_sql_vars: dict[str, int] = {}
+        self._reported_sql_lines: set[int] = set()
+
+    @staticmethod
+    def _extract_string_literals(node: ast.AST) -> str:
+        """Collect constant string fragments inside an f-string, BinOp, or .format() expression."""
+        parts: list[str] = []
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                parts.append(sub.value)
+        return " ".join(parts)
+
+    @classmethod
+    def _is_dynamic_sql_expr(cls, node: ast.AST) -> bool:
+        """Return True if ``node`` constructs a SQL statement dynamically via f-string, concat, %, or .format."""
+        is_dynamic = False
+        if isinstance(node, ast.JoinedStr):
+            is_dynamic = any(isinstance(v, ast.FormattedValue) for v in node.values)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            is_dynamic = True
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format"
+        ):
+            is_dynamic = True
+        if not is_dynamic:
+            return False
+        combined_text = cls._extract_string_literals(node)
+        return bool(_SQL_KEYWORD_RE.search(combined_text))
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        line_no = getattr(node, "lineno", 1)
+        if self._is_dynamic_sql_expr(node.value):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self._dynamic_sql_vars[target.id] = line_no
+            if line_no not in self._reported_sql_lines:
+                self._reported_sql_lines.add(line_no)
+                self._add_finding(
+                    severity="high",
+                    line=line_no,
+                    rule_id="PY-SQL-INJECTION",
+                    message="Dynamic SQL query constructed via string interpolation/concatenation (SQL Injection risk).",
+                    recommendation="Use parameterized queries with placeholders (e.g. cursor.execute('SELECT ... WHERE id = ?', (val,))).",
+                )
+        # Detect app.debug = True
+        for target in node.targets:
+            if (
+                isinstance(target, ast.Attribute)
+                and target.attr == "debug"
+                and isinstance(node.value, ast.Constant)
+                and node.value.value is True
+            ):
+                self._add_finding(
+                    severity="high",
+                    line=line_no,
+                    rule_id="PY-FLASK-DEBUG-TRUE",
+                    message="Application debug mode explicitly enabled (debug = True).",
+                    recommendation="Disable debug mode in production to prevent Werkzeug debugger exposure and information disclosure.",
+                )
+        self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -265,7 +357,7 @@ class _PythonSecurityVisitor(ast.NodeVisitor):
                     recommendation="Replace with yaml.safe_load() or pass Loader=yaml.SafeLoader.",
                 )
 
-        # 5. os.system
+        # 5. os.system / os.popen (Command Injection)
         elif call_name == "os.system":
             self._add_finding(
                 severity="medium",
@@ -273,6 +365,15 @@ class _PythonSecurityVisitor(ast.NodeVisitor):
                 rule_id="PY-OS-SYSTEM",
                 message="Use of os.system() invokes a shell and risks command injection.",
                 recommendation="Use subprocess.run([...], shell=False) with an argument list.",
+            )
+
+        elif call_name in ("os.popen", "os.popen2", "os.popen3", "os.popen4"):
+            self._add_finding(
+                severity="high",
+                line=line_no,
+                rule_id="PY-OS-POPEN",
+                message=f"Use of '{call_name}()' invokes a system shell and risks OS command injection.",
+                recommendation="Replace os.popen() with subprocess.run([...], shell=False) and strictly validate/allowlist arguments.",
             )
 
         # 6. Weak hash algorithms (MD5 / SHA1)
@@ -285,7 +386,25 @@ class _PythonSecurityVisitor(ast.NodeVisitor):
                 recommendation="Use SHA-256 or stronger (e.g. hashlib.sha256) for security-sensitive hashing.",
             )
 
-        # 7. shell=True keyword argument on any call (e.g. subprocess.run/Popen/call)
+        # 7. Dynamic SQL passed directly to .execute() / .executemany() / .executescript()
+        if isinstance(node.func, ast.Attribute) and node.func.attr in (
+            "execute",
+            "executemany",
+            "executescript",
+        ):
+            if node.args:
+                first_arg = node.args[0]
+                if self._is_dynamic_sql_expr(first_arg) and line_no not in self._reported_sql_lines:
+                    self._reported_sql_lines.add(line_no)
+                    self._add_finding(
+                        severity="high",
+                        line=line_no,
+                        rule_id="PY-SQL-INJECTION",
+                        message=f"Dynamic SQL query passed directly to '.{node.func.attr}()' (SQL Injection risk).",
+                        recommendation="Use parameterized SQL queries instead of f-strings, %, .format(), or string concatenation.",
+                    )
+
+        # 8. Keyword checks: shell=True, Flask/web debug=True, host='0.0.0.0'
         for kw in node.keywords:
             if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                 self._add_finding(
@@ -294,6 +413,32 @@ class _PythonSecurityVisitor(ast.NodeVisitor):
                     rule_id="PY-SHELL-TRUE",
                     message=f"Call '{call_name or 'subprocess'}' uses shell=True.",
                     recommendation="Set shell=False and pass command arguments as a list.",
+                )
+            elif (
+                kw.arg == "debug"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value is True
+                and (call_name.endswith(".run") or call_name == "run")
+            ):
+                self._add_finding(
+                    severity="high",
+                    line=line_no,
+                    rule_id="PY-FLASK-DEBUG-TRUE",
+                    message=f"Web server call '{call_name}()' runs with debug=True (interactive debugger / RCE risk).",
+                    recommendation="Set debug=False in production and never expose the Werkzeug debugger.",
+                )
+            elif (
+                kw.arg == "host"
+                and isinstance(kw.value, ast.Constant)
+                and kw.value.value == "0.0.0.0"
+                and (call_name.endswith(".run") or call_name == "run")
+            ):
+                self._add_finding(
+                    severity="medium",
+                    line=line_no,
+                    rule_id="PY-BIND-ALL-INTERFACES",
+                    message=f"Web server '{call_name}()' binds to all interfaces (host='0.0.0.0').",
+                    recommendation="Bind to '127.0.0.1' locally or place behind a hardened reverse proxy.",
                 )
 
         self.generic_visit(node)

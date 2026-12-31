@@ -98,6 +98,8 @@ class VerificationAgent(BaseAgent):
         self,
         finding: dict[str, Any],
         scan_path: str | None,
+        *,
+        explicit_single_file: bool = False,
     ) -> dict[str, Any]:
         rel_file = str(finding.get("file", "")).replace("\\", "/")
         line_no = int(finding.get("line", 0) or 0)
@@ -107,7 +109,8 @@ class VerificationAgent(BaseAgent):
         source_line = self._read_source_line(scan_path, rel_file, line_no)
 
         # 1. Test / mock / example paths -> likely false positive
-        if _TEST_PATH_RE.search(rel_file):
+        # Skip this exclusion when the user explicitly targeted a single file (e.g. vuln_test.py).
+        if not explicit_single_file and _TEST_PATH_RE.search(rel_file):
             return {
                 **finding,
                 "verified": False,
@@ -240,7 +243,11 @@ class VerificationAgent(BaseAgent):
             details={"input_findings_count": len(raw_findings)},
         )
 
-        triaged = [self._evaluate_finding(f, scan_path) for f in raw_findings]
+        explicit_single_file = bool(scan_path and Path(str(scan_path)).is_file())
+        triaged = [
+            self._evaluate_finding(f, scan_path, explicit_single_file=explicit_single_file)
+            for f in raw_findings
+        ]
         verified_count = sum(1 for item in triaged if item["verified"])
         false_positive_count = len(triaged) - verified_count
 

@@ -184,6 +184,53 @@ class TestCodeSecurityScanner:
         events = audit_logger.get_events()
         assert any(event.status == "FAILED" for event in events)
 
+    def test_single_file_vuln_test_detects_sqli_popen_token_and_flask_debug(
+        self, tmp_path: Path
+    ) -> None:
+        from unittest.mock import MagicMock
+        from src.agents.orchestrator import OrchestratorAgent
+
+        vuln_file = tmp_path / "vuln_test.py"
+        vuln_file.write_text(
+            "import os\n"
+            "import sqlite3\n"
+            "from flask import Flask, request\n\n"
+            "app = Flask(__name__)\n"
+            'ADMIN_TOKEN = "super_secret_admin_12345"\n\n'
+            "def login(user, pwd):\n"
+            '    conn = sqlite3.connect("users.db")\n'
+            "    query = f\"SELECT * FROM users WHERE username = '{user}' AND password = '{pwd}'\"\n"
+            "    return conn.execute(query).fetchone()\n\n"
+            "def admin_ping(ip):\n"
+            '    return os.popen("ping -c 1 " + ip).read()\n\n'
+            'if __name__ == "__main__":\n'
+            '    app.run(host="0.0.0.0", port=5000, debug=True)\n',
+            encoding="utf-8",
+        )
+
+        audit_logger = AuditLogger(db_path=tmp_path / "logs" / "audit.db")
+        mock_llm = MagicMock()
+        mock_llm.chat.return_value = "Tek dosya full-audit özeti."
+
+        orchestrator = OrchestratorAgent(llm_client=mock_llm, audit_logger=audit_logger)
+        result = orchestrator.run(
+            {
+                "full_audit": True,
+                "full_audit_path": str(vuln_file),
+                "output_dir": str(tmp_path / "reports"),
+            }
+        )
+
+        assert result.status == "SUCCESS"
+        verified_rules = {f["rule_id"] for f in result.findings}
+        assert "SECRET-HARDCODED-CREDENTIAL" in verified_rules
+        assert "PY-SQL-INJECTION" in verified_rules
+        assert "PY-OS-POPEN" in verified_rules
+        assert "PY-FLASK-DEBUG-TRUE" in verified_rules
+        assert "PY-BIND-ALL-INTERFACES" in verified_rules
+        assert result.metadata["verified_count"] >= 5
+        assert result.metadata["false_positive_count"] == 0
+
 
 class TestCliCodeScanWorkflow:
     """Integration test for `src/main.py --scan-code`."""

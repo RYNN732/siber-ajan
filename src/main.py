@@ -1,0 +1,209 @@
+"""CLI entry point for the modular autonomous cybersecurity agent MVP."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Sequence
+
+from dotenv import load_dotenv
+
+# Ensure project root is importable when executed directly as `python src/main.py`
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.core.audit import AuditLogger
+from src.core.llm_client import OmniRouteClient
+from src.core.scope import ScopeGuard, ScopeViolationError
+
+AGENT_NAME = "siber_ajan_cli"
+
+SYSTEM_PROMPT_MARKDOWN = (
+    "You are an authorized cybersecurity assessment planning assistant working in an isolated "
+    "lab environment. Produce a structured, non-destructive initial discovery and assessment "
+    "plan in Markdown format. Include: 1) Scope Summary, 2) Assessment Objectives, "
+    "3) High-Level Passive & Configuration Review Methodology, 4) Risk & Safety Guardrails, "
+    "and 5) Expected Evidence & Reporting Artifacts. Do not generate exploit payloads or "
+    "destructive actions."
+)
+
+SYSTEM_PROMPT_JSON = (
+    "You are an authorized cybersecurity assessment planning assistant working in an isolated "
+    "lab environment. Return ONLY valid JSON describing a structured, non-destructive initial "
+    "discovery and assessment plan with keys: target, task, scope_summary, objectives, "
+    "methodology_phases, safety_guardrails, and expected_artifacts. Do not include exploit "
+    "payloads or destructive actions."
+)
+
+
+def _sanitize_filename_part(value: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]+", "_", value).strip("_") or "target"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        description="Modular Autonomous Cybersecurity Agent MVP (Phase 3 Core)"
+    )
+    parser.add_argument(
+        "--target",
+        required=True,
+        help="Authorized target IP, CIDR, or domain to evaluate.",
+    )
+    parser.add_argument(
+        "--task",
+        required=True,
+        help="Assessment or initial discovery planning objective.",
+    )
+    parser.add_argument(
+        "--model",
+        default=None,
+        help="Optional OmniRoute model override (defaults to DEFAULT_MODEL).",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        dest="output_format",
+        help="Report output format (default: markdown).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default="reports",
+        help="Directory to save generated reports (default: reports).",
+    )
+    parser.add_argument(
+        "--audit-db",
+        default="logs/audit.db",
+        help="SQLite audit log database path (default: logs/audit.db).",
+    )
+    return parser
+
+
+def save_report(
+    content: str,
+    target: str,
+    task: str,
+    output_format: str,
+    output_dir: str | Path = "reports",
+) -> Path:
+    """Persist the generated assessment plan to the reports directory."""
+    reports_path = Path(output_dir)
+    reports_path.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    safe_target = _sanitize_filename_part(target)
+    extension = "json" if output_format == "json" else "md"
+    report_file = reports_path / f"recon_plan_{safe_target}_{timestamp}.{extension}"
+
+    if output_format == "json":
+        try:
+            parsed = json.loads(content)
+            formatted_content = json.dumps(parsed, indent=2, ensure_ascii=False)
+        except json.JSONDecodeError:
+            formatted_content = json.dumps(
+                {
+                    "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "target": target,
+                    "task": task,
+                    "plan_raw": content,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+    else:
+        header = (
+            f"# Initial Discovery & Assessment Plan\n\n"
+            f"- **Generated (UTC):** {datetime.now(timezone.utc).isoformat()}\n"
+            f"- **Target:** `{target}`\n"
+            f"- **Task:** {task}\n\n"
+            f"---\n\n"
+        )
+        formatted_content = header + content.strip() + "\n"
+
+    report_file.write_text(formatted_content, encoding="utf-8")
+    return report_file
+
+
+def run_cli(argv: Sequence[str] | None = None) -> int:
+    """Execute the agent CLI workflow and return a process exit code."""
+    load_dotenv()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    audit_logger = AuditLogger(db_path=args.audit_db)
+    scope_guard = ScopeGuard.from_env()
+
+    try:
+        validated_target = scope_guard.validate(args.target)
+    except ScopeViolationError as exc:
+        audit_logger.log_event(
+            agent_name=AGENT_NAME,
+            action="scope_validation",
+            target=args.target,
+            status="BLOCKED",
+            details={"reason": str(exc), "task": args.task},
+        )
+        print(f"[BLOCKED] {exc}", file=sys.stderr)
+        return 1
+
+    audit_logger.log_event(
+        agent_name=AGENT_NAME,
+        action="recon_plan",
+        target=validated_target,
+        status="STARTED",
+        details={"task": args.task, "format": args.output_format},
+    )
+
+    system_prompt = (
+        SYSTEM_PROMPT_JSON if args.output_format == "json" else SYSTEM_PROMPT_MARKDOWN
+    )
+    user_prompt = (
+        f"Target: {validated_target}\n"
+        f"Task: {args.task}\n"
+        f"Generate a clear initial discovery and assessment plan strictly within this scope."
+    )
+
+    try:
+        client = OmniRouteClient()
+        plan_content = client.chat(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            model=args.model,
+        )
+        report_path = save_report(
+            content=plan_content,
+            target=validated_target,
+            task=args.task,
+            output_format=args.output_format,
+            output_dir=args.output_dir,
+        )
+    except Exception as exc:
+        audit_logger.log_event(
+            agent_name=AGENT_NAME,
+            action="recon_plan",
+            target=validated_target,
+            status="FAILED",
+            details={"error": str(exc), "task": args.task},
+        )
+        print(f"[ERROR] Failed to generate assessment plan: {exc}", file=sys.stderr)
+        return 2
+
+    audit_logger.log_event(
+        agent_name=AGENT_NAME,
+        action="recon_plan",
+        target=validated_target,
+        status="COMPLETED",
+        details={"report_path": str(report_path), "task": args.task},
+    )
+    print(f"[OK] Assessment plan saved to: {report_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run_cli())

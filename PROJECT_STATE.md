@@ -6,6 +6,7 @@
 - **Aşama 4 (Modüler Araç Mimarisi & Kaynak Kodu Güvenliği Modülü):** Tamamlandı ve doğrulandı (`ToolResult`, `BaseTool`, `ToolRegistry`, `CodeSecurityScanner`, `--scan-code`).
 - **Aşama 5 (Çoklu Ajan Sistemi):** Tamamlandı ve doğrulandı (`BaseAgent`, `AgentResult`, `SourceCodeAnalysisAgent`, `VerificationAgent`, `ReportingAgent`, `OrchestratorAgent`, `--multi-agent`).
 - **Aşama 6 (Pasif Rapor & Yapılandırma Denetimi):** Tamamlandı ve doğrulandı (`PassiveReportParser`, `ConfigHardeningAuditor`, `DefensiveAnalysisAgent`, `--analyze-report`, `--audit-config`).
+- **Aşama 7 (Yerel Hafıza ve Kontrollü Bilgi Tabanı):** Tamamlandı ve doğrulandı (`MemoryEntry`, `KnowledgeBase` SQLite+FTS5, `historical_context` karşılaştırması, `--memory-search`).
 
 ## Klasör Yapısı
 
@@ -16,11 +17,12 @@ siber-ajan/
 ├── requirements.txt             # Python 3.11 bağımlılıkları
 ├── src/
 │   ├── __init__.py
-│   ├── main.py                  # CLI (--target/--task, --scan-code, --analyze-report, --audit-config, --multi-agent)
+│   ├── main.py                  # CLI (--target/--task, --scan-code, --analyze-report, --audit-config, --multi-agent, --memory-search)
 │   ├── core/
 │   │   ├── __init__.py
-│   │   ├── audit.py             # SQLite tabanlı UTC AuditLogger
+│   │   ├── audit.py             # SQLite tabanlı UTC AuditLogger (logs/audit.db)
 │   │   ├── llm_client.py        # OmniRoute OpenAI-uyumlu istemci
+│   │   ├── memory.py            # SQLite + FTS5 tabanlı KnowledgeBase & MemoryEntry (logs/memory.db)
 │   │   └── scope.py             # ScopeGuard (IP/CIDR/domain + localhost engeli)
 │   ├── tools/
 │   │   ├── __init__.py
@@ -33,15 +35,16 @@ siber-ajan/
 │       ├── base.py              # AgentResult, BaseAgent (ABC)
 │       ├── code_agent.py        # SourceCodeAnalysisAgent (SAST uzman ajanı)
 │       ├── analysis_agent.py    # DefensiveAnalysisAgent (pasif rapor & yapılandırma uzman ajanı)
-│       ├── verification_agent.py# VerificationAgent (yanlış pozitif eleme & doğrulama)
-│       ├── reporting_agent.py   # ReportingAgent (Türkçe Markdown güvenlik raporu)
-│       └── orchestrator.py      # OrchestratorAgent (uzman seçimi + çoklu ajan orkestrasyonu)
+│       ├── verification_agent.py# VerificationAgent (yanlış pozitif eleme & KnowledgeBase kaydı)
+│       ├── reporting_agent.py   # ReportingAgent (Türkçe Markdown rapor + Geçmiş Bulgularla Karşılaştırma)
+│       └── orchestrator.py      # OrchestratorAgent (hafıza sorgusu + uzman seçimi + çoklu ajan orkestrasyonu)
 ├── tests/
 │   ├── test_core.py             # Çekirdek ve CLI kapsam/denetim testleri
 │   ├── test_tools.py            # ToolRegistry, CodeSecurityScanner ve --scan-code testleri
 │   ├── test_agents.py           # Çoklu ajan zinciri, VerificationAgent ve --multi-agent testleri
-│   └── test_defensive.py        # PassiveReportParser, ConfigHardeningAuditor ve savunma akışı testleri
-├── logs/                        # Çalışma zamanı SQLite denetim kayıtları (audit.db)
+│   ├── test_defensive.py        # PassiveReportParser, ConfigHardeningAuditor ve savunma akışı testleri
+│   └── test_memory.py           # KnowledgeBase FTS5/deduplication, geçmiş karşılaştırma ve --memory-search testleri
+├── logs/                        # Çalışma zamanı SQLite veritabanları (audit.db, memory.db)
 └── reports/                     # Üretilen Markdown/JSON güvenlik raporları
 ```
 
@@ -59,18 +62,21 @@ siber-ajan/
 
 # 4) Yapılandırma sertleştirme (hardening) denetimi (Aşama 6)
 .\.venv\Scripts\python.exe src\main.py --audit-config . --multi-agent
+
+# 5) Yerel bilgi tabanında geçmiş doğrulanmış bulgu/çözüm arama (Aşama 7)
+.\.venv\Scripts\python.exe src\main.py --memory-search "PY-EVAL"
 ```
 
 ## Mimari Kurallar
 
 1. **ScopeGuard Zorunluluğu:** Tüm hedef tabanlı işlemler `ALLOWED_TARGETS` listesine göre doğrulanır; `127.0.0.1`, `::1` ve `localhost` açıkça izin verilmedikçe reddedilir.
-2. **AuditLogger İzlenebilirliği:** Her kapsam kontrolü, araç taraması ve çoklu ajan aşaması UTC ISO-8601 zaman damgasıyla `logs/audit.db` veritabanına kaydedilir (`BLOCKED`, `STARTED`, `COMPLETED`, `FAILED`, `SKIPPED`).
+2. **AuditLogger İzlenebilirliği:** Her kapsam kontrolü, araç taraması, hafıza sorgusu ve çoklu ajan aşaması UTC ISO-8601 zaman damgasıyla `logs/audit.db` veritabanına kaydedilir (`BLOCKED`, `STARTED`, `COMPLETED`, `FAILED`, `SKIPPED`).
 3. **OmniRoute Soyutlaması:** Tüm LLM çağrıları `OmniRouteClient` üzerinden merkezi olarak yönetilir; model ve uç nokta `.env` ile yapılandırılır.
 4. **Modüler Araç Sözleşmesi:** Yeni güvenlik araçları `BaseTool` arayüzünü uygular, standart `ToolResult` döner ve `ToolRegistry` üzerinden yönetilir.
-5. **Çoklu Ajan Akışı:** `OrchestratorAgent` göreve uygun uzman ajanları seçer (`SourceCodeAnalysisAgent`, `DefensiveAnalysisAgent`; gereksiz ajan çalıştırmaz) ve `Uzman Ajan(lar)` → `VerificationAgent` → `ReportingAgent` sırasıyla süreci yürütür.
+5. **Kontrollü Hafıza ve Çoklu Ajan Akışı:** `OrchestratorAgent` başlangıçta `KnowledgeBase.get_target_history` ile geçmiş bağlamı (`historical_context`) yükler, yalnızca gerekli uzman ajanları çalıştırır; `VerificationAgent` sadece doğrulanmış bulguları `trust_score=0.9` ile bilgi tabanına kaydeder (yanlış pozitifleri dışlar); `ReportingAgent` geçmiş bulgular varsa **"Geçmiş Bulgularla Karşılaştırma"** bölümünü rapora ekler.
 
 ## Sıradaki Adımlar
 
-- Geçmiş raporlar arasında fark (delta) karşılaştırması ve SARIF dışa aktarım desteği.
-- Bağımlılık güvenlik açığı (offline SBOM / lockfile) denetleyici aracı eklenmesi.
-- CI/CD entegrasyonu için eşik tabanlı (ör. `--fail-on high`) çıkış kodu desteği.
+- SARIF dışa aktarım desteği ve CI/CD entegrasyonu için eşik tabanlı (`--fail-on high`) çıkış kodu desteği.
+- Çevrimdışı bağımlılık/SBOM (lockfile) güvenlik inceleme aracı eklenmesi.
+- Bilgi tabanı için dışa/içe aktarma (`export`/`prune`) ve güven skoru zaman aşımı politikaları.

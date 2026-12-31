@@ -12,6 +12,7 @@ from src.agents.reporting_agent import ReportingAgent
 from src.agents.verification_agent import VerificationAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
+from src.core.memory import KnowledgeBase
 from src.tools.base import ToolRegistry
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
@@ -29,10 +30,15 @@ class OrchestratorAgent(BaseAgent):
         specialists: list[BaseAgent] | None = None,
         verification_agent: VerificationAgent | None = None,
         reporting_agent: ReportingAgent | None = None,
+        knowledge_base: KnowledgeBase | None = None,
         *,
         use_llm: bool = True,
     ) -> None:
         super().__init__(llm_client=llm_client, audit_logger=audit_logger)
+
+        self.knowledge_base = knowledge_base or KnowledgeBase(
+            db_path=self.audit_logger.db_path.parent / "memory.db"
+        )
 
         if tool_registry is None:
             tool_registry = ToolRegistry()
@@ -64,6 +70,7 @@ class OrchestratorAgent(BaseAgent):
         self.verification_agent = verification_agent or VerificationAgent(
             llm_client=self.llm_client,
             audit_logger=self.audit_logger,
+            knowledge_base=self.knowledge_base,
             use_llm=use_llm,
         )
         self.reporting_agent = reporting_agent or ReportingAgent(
@@ -141,6 +148,18 @@ class OrchestratorAgent(BaseAgent):
             target=target,
             status="STARTED",
             details={"task": task},
+        )
+
+        # Stage 0: Retrieve historical verified findings for this target from KnowledgeBase
+        history_entries = self.knowledge_base.get_target_history(target)
+        historical_context = [entry.model_dump() for entry in history_entries]
+        working_context["historical_context"] = historical_context
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="memory_lookup",
+            target=target,
+            status="COMPLETED",
+            details={"historical_entries_count": len(historical_context)},
         )
 
         # Stage 1: Plan & select specialist agents
@@ -342,6 +361,8 @@ class OrchestratorAgent(BaseAgent):
                 "verified_count": verified_count,
                 "false_positive_count": false_positive_count,
                 "risk_distribution": risk_distribution,
+                "historical_context": historical_context,
+                "historical_context_count": len(historical_context),
                 "triaged_findings": verification_result.findings,
                 "stage_results": stage_results,
             },

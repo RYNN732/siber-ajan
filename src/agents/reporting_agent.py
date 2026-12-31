@@ -122,6 +122,8 @@ class ReportingAgent(BaseAgent):
         risk_distribution: dict[str, int],
         verified_findings: list[dict[str, Any]],
         false_positives: list[dict[str, Any]],
+        historical_context: list[dict[str, Any]],
+        recurring_rule_ids: list[str],
     ) -> str:
         lines: list[str] = [
             "# Çoklu Ajan Güvenlik Değerlendirme Raporu",
@@ -239,6 +241,35 @@ class ReportingAgent(BaseAgent):
                 "- Mevcut bulgu bulunmamaktadır; CI/CD hattında statik kod analizini düzenli olarak sürdürün."
             )
 
+        if historical_context:
+            recurring_set = set(recurring_rule_ids)
+            lines.extend(
+                [
+                    "",
+                    "## 6. Geçmiş Bulgularla Karşılaştırma",
+                    "",
+                    (
+                        f"Bilgi tabanında bu hedef için **{len(historical_context)} önceki kayıt** "
+                        f"bulunmuştur; mevcut taramada **{len(recurring_set)} tekrarlayan kural/bulgu** "
+                        f"tespit edilmiştir."
+                    ),
+                    "",
+                    "| Kural ID | Durum | Güven Skoru | Son Güncelleme (UTC) | Önceki Kayıt Özeti |",
+                    "| --- | --- | ---: | --- | --- |",
+                ]
+            )
+            for entry in historical_context:
+                rule_id = str(entry.get("rule_id") or "-")
+                status_label = (
+                    "**Tekrarlayan Bulgu**" if rule_id in recurring_set else "Önceki Kayıt"
+                )
+                trust = f"{float(entry.get('trust_score', 0.0)):.2f}"
+                updated_at = _escape_md_cell(entry.get("updated_at", "-"))
+                content = _escape_md_cell(entry.get("content", "-"))
+                lines.append(
+                    f"| `{_escape_md_cell(rule_id)}` | {status_label} | {trust} | {updated_at} | {content} |"
+                )
+
         lines.append("")
         return "\n".join(lines)
 
@@ -257,6 +288,7 @@ class ReportingAgent(BaseAgent):
         if self.name not in executed_agents:
             executed_agents.append(self.name)
         verification_summary = str(context.get("llm_verification_summary") or "")
+        historical_context: list[dict[str, Any]] = list(context.get("historical_context", []))
         model = context.get("model")
 
         self.audit_logger.log_event(
@@ -264,11 +296,28 @@ class ReportingAgent(BaseAgent):
             action="generate_report",
             target=target,
             status="STARTED",
-            details={"total_findings": len(all_findings), "output_dir": str(output_dir)},
+            details={
+                "total_findings": len(all_findings),
+                "historical_context_count": len(historical_context),
+                "output_dir": str(output_dir),
+            },
         )
 
         verified_findings = [f for f in all_findings if f.get("verified", True)]
         false_positives = [f for f in all_findings if not f.get("verified", True)]
+
+        historical_rule_ids = {
+            str(entry.get("rule_id"))
+            for entry in historical_context
+            if entry.get("rule_id")
+        }
+        recurring_rule_ids = sorted(
+            {
+                str(item.get("rule_id"))
+                for item in verified_findings
+                if item.get("rule_id") and str(item.get("rule_id")) in historical_rule_ids
+            }
+        )
 
         risk_distribution = {"high": 0, "medium": 0, "low": 0}
         for item in verified_findings:
@@ -299,6 +348,8 @@ class ReportingAgent(BaseAgent):
             risk_distribution=risk_distribution,
             verified_findings=verified_findings,
             false_positives=false_positives,
+            historical_context=historical_context,
+            recurring_rule_ids=recurring_rule_ids,
         )
 
         try:
@@ -353,6 +404,8 @@ class ReportingAgent(BaseAgent):
                 "verified_count": len(verified_findings),
                 "false_positive_count": len(false_positives),
                 "risk_distribution": risk_distribution,
+                "historical_count": len(historical_context),
+                "recurring_rule_ids": recurring_rule_ids,
                 "report_content": markdown_content,
             },
         )

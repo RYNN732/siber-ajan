@@ -20,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.agents.orchestrator import OrchestratorAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
+from src.core.memory import KnowledgeBase
 from src.core.scope import ScopeGuard, ScopeViolationError
 from src.tools.base import ToolRegistry
 from src.tools.code_scanner import CodeSecurityScanner
@@ -72,7 +73,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-6 Multi-Agent & Defensive)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-7 Multi-Agent, Defensive & Memory)"
     )
     parser.add_argument(
         "--target",
@@ -107,6 +108,25 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="multi_agent",
         help="Run the full multi-agent pipeline via OrchestratorAgent.",
+    )
+    parser.add_argument(
+        "--memory-search",
+        default=None,
+        dest="memory_search",
+        help="Search the local security knowledge base (logs/memory.db) for past findings.",
+    )
+    parser.add_argument(
+        "--memory-db",
+        default=None,
+        dest="memory_db",
+        help="Optional SQLite knowledge base path (defaults to logs/memory.db).",
+    )
+    parser.add_argument(
+        "--min-trust",
+        type=float,
+        default=0.5,
+        dest="min_trust",
+        help="Minimum trust score (0.0-1.0) for --memory-search results (default: 0.5).",
     )
     parser.add_argument(
         "--model",
@@ -219,10 +239,13 @@ def _run_multi_agent_mode(
 
     registry = _build_tool_registry(audit_logger)
     client = OmniRouteClient()
+    memory_path = args.memory_db or str(audit_logger.db_path.parent / "memory.db")
+    knowledge_base = KnowledgeBase(db_path=memory_path)
     orchestrator = OrchestratorAgent(
         llm_client=client,
         audit_logger=audit_logger,
         tool_registry=registry,
+        knowledge_base=knowledge_base,
     )
 
     default_task_parts: list[str] = []
@@ -351,6 +374,48 @@ def _run_tool_and_report_mode(
     return 0
 
 
+def _run_memory_search_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
+    query = args.memory_search
+    memory_path = args.memory_db or "logs/memory.db"
+    kb = KnowledgeBase(db_path=memory_path)
+    results = kb.search(query=query, limit=10, min_trust=args.min_trust)
+
+    audit_logger.log_event(
+        agent_name=AGENT_NAME,
+        action="memory_search",
+        target=memory_path,
+        status="COMPLETED",
+        details={
+            "query": query,
+            "min_trust": args.min_trust,
+            "matches_count": len(results),
+        },
+    )
+
+    if not results:
+        print(
+            f"[INFO] Bilgi tabanında '{query}' için eşleşen kayıt bulunamadı "
+            f"(min_trust={args.min_trust:.2f})."
+        )
+        return 0
+
+    print(
+        f"[OK] Bilgi tabanında '{query}' için {len(results)} kayıt bulundu "
+        f"(min_trust>={args.min_trust:.2f}):"
+    )
+    print("-" * 72)
+    for idx, entry in enumerate(results, start=1):
+        rule_label = entry.rule_id or "-"
+        print(
+            f"{idx}. [{entry.category.upper()}] kural={rule_label} | "
+            f"güven={entry.trust_score:.2f} | hedef={entry.target}"
+        )
+        print(f"   Güncelleme (UTC): {entry.updated_at} | Kaynak: {entry.source}")
+        print(f"   İçerik: {entry.content}")
+    print("-" * 72)
+    return 0
+
+
 def run_cli(argv: Sequence[str] | None = None) -> int:
     """Execute the agent CLI workflow and return a process exit code."""
     load_dotenv()
@@ -358,6 +423,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     audit_logger = AuditLogger(db_path=args.audit_db)
+
+    if args.memory_search is not None:
+        return _run_memory_search_mode(args, audit_logger)
 
     if args.multi_agent:
         return _run_multi_agent_mode(args, audit_logger, parser)
@@ -400,7 +468,8 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if not args.target or not args.task:
         parser.error(
-            "Provide --scan-code, --analyze-report, --audit-config, or both --target and --task."
+            "Provide --scan-code, --analyze-report, --audit-config, --memory-search, "
+            "or both --target and --task."
         )
 
     scope_guard = ScopeGuard.from_env()

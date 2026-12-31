@@ -10,6 +10,7 @@ from typing import Any
 from src.agents.base import AgentResult, BaseAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
+from src.core.memory import KnowledgeBase, MemoryEntry
 
 _TEST_PATH_RE = re.compile(
     r"(?:^|/)(?:tests?|__tests__|fixtures?|mocks?|samples?|examples?)(?:/|$)"
@@ -61,10 +62,12 @@ class VerificationAgent(BaseAgent):
         self,
         llm_client: OmniRouteClient | None = None,
         audit_logger: AuditLogger | None = None,
+        knowledge_base: KnowledgeBase | None = None,
         *,
         use_llm: bool = True,
     ) -> None:
         super().__init__(llm_client=llm_client, audit_logger=audit_logger)
+        self.knowledge_base = knowledge_base
         self.use_llm = use_llm
 
     @property
@@ -230,6 +233,29 @@ class VerificationAgent(BaseAgent):
         verified_count = sum(1 for item in triaged if item["verified"])
         false_positive_count = len(triaged) - verified_count
 
+        saved_to_memory_count = 0
+        if self.knowledge_base is not None:
+            for item in triaged:
+                if not item.get("verified"):
+                    continue
+                location = f"{item.get('file', '-')}:{item.get('line', 0)}"
+                severity_tag = str(item.get("severity", "low")).upper()
+                content = (
+                    f"[{severity_tag}] {location} - {item.get('message', '')} "
+                    f"| Öneri: {item.get('recommendation', '')}"
+                ).strip()
+                self.knowledge_base.add_entry(
+                    MemoryEntry(
+                        category="finding",
+                        target=target,
+                        rule_id=str(item.get("rule_id")) if item.get("rule_id") else None,
+                        content=content,
+                        source=self.name,
+                        trust_score=0.9,
+                    )
+                )
+                saved_to_memory_count += 1
+
         llm_note = self._run_llm_verification(triaged, model=model)
 
         summary = (
@@ -246,6 +272,7 @@ class VerificationAgent(BaseAgent):
                 "total": len(triaged),
                 "verified_count": verified_count,
                 "false_positive_count": false_positive_count,
+                "saved_to_memory_count": saved_to_memory_count,
                 "llm_analysis_used": bool(llm_note),
             },
         )
@@ -260,6 +287,7 @@ class VerificationAgent(BaseAgent):
                 "total_count": len(triaged),
                 "verified_count": verified_count,
                 "false_positive_count": false_positive_count,
+                "saved_to_memory_count": saved_to_memory_count,
                 "llm_verification_summary": llm_note,
             },
         )

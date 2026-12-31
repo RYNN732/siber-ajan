@@ -12,6 +12,7 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.dependency_auditor import DependencySupplyChainAuditor
+from src.tools.dependency_scanner import DependencyVulnerabilityScanner
 from src.tools.report_parser import PassiveReportParser
 
 
@@ -40,6 +41,8 @@ class DefensiveAnalysisAgent(BaseAgent):
             registry.register(CloudContainerAuditor(audit_logger=self.audit_logger))
         if "dependency_supply_chain_auditor" not in registered_names:
             registry.register(DependencySupplyChainAuditor(audit_logger=self.audit_logger))
+        if "dependency_vulnerability_scanner" not in registered_names:
+            registry.register(DependencyVulnerabilityScanner(audit_logger=self.audit_logger))
 
     @property
     def name(self) -> str:
@@ -54,19 +57,20 @@ class DefensiveAnalysisAgent(BaseAgent):
         config_path = context.get("config_path")
         cloud_path = context.get("cloud_path")
         deps_path = context.get("deps_path")
+        sca_path = context.get("sca_path")
         task = str(
             context.get("task")
-            or "Defensive passive report / configuration / cloud / dependency analysis"
+            or "Defensive passive report / configuration / cloud / dependency & SCA analysis"
         )
 
-        if not report_path and not config_path and not cloud_path and not deps_path:
+        if not report_path and not config_path and not cloud_path and not deps_path and not sca_path:
             self.audit_logger.log_event(
                 agent_name=self.name,
                 action="execute",
                 target="none",
                 status="SKIPPED",
                 details={
-                    "reason": "Neither report_path, config_path, cloud_path, nor deps_path provided."
+                    "reason": "Neither report_path, config_path, cloud_path, deps_path, nor sca_path provided."
                 },
             )
             return AgentResult(
@@ -78,7 +82,7 @@ class DefensiveAnalysisAgent(BaseAgent):
                 metadata={"reason": "missing_defensive_target_path"},
             )
 
-        target_label = str(report_path or config_path or cloud_path or deps_path)
+        target_label = str(report_path or config_path or cloud_path or deps_path or sca_path)
         self.audit_logger.log_event(
             agent_name=self.name,
             action="execute",
@@ -89,6 +93,7 @@ class DefensiveAnalysisAgent(BaseAgent):
                 "config_path": config_path,
                 "cloud_path": cloud_path,
                 "deps_path": deps_path,
+                "sca_path": sca_path,
                 "task": task,
             },
         )
@@ -108,6 +113,8 @@ class DefensiveAnalysisAgent(BaseAgent):
             plan.append(("cloud_container_auditor", str(cloud_path)))
         if deps_path:
             plan.append(("dependency_supply_chain_auditor", str(deps_path)))
+        if sca_path:
+            plan.append(("dependency_vulnerability_scanner", str(sca_path)))
 
         for tool_name, path_arg in plan:
             try:

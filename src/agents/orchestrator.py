@@ -118,6 +118,7 @@ class OrchestratorAgent(BaseAgent):
         config_path = context.get("config_path")
         cloud_path = context.get("cloud_path")
         deps_path = context.get("deps_path")
+        sca_path = context.get("sca_path")
         forensics_path = context.get("forensics_path")
         os_path = context.get("os_path")
         task_text = str(context.get("task") or "").lower()
@@ -131,7 +132,9 @@ class OrchestratorAgent(BaseAgent):
             ):
                 needs_code_scan = True
 
-        needs_defensive_analysis = bool(report_path or config_path or cloud_path or deps_path)
+        needs_defensive_analysis = bool(
+            report_path or config_path or cloud_path or deps_path or sca_path
+        )
         if not needs_defensive_analysis and target:
             target_path = Path(str(target))
             if target_path.exists() and any(
@@ -240,10 +243,10 @@ class OrchestratorAgent(BaseAgent):
                     findings=[],
                     metadata={"full_audit": True, "error": error_msg},
                 )
-            # Wire all four core defensive project domains (Kod + Config + Bulut + Bağımlılık)
+            # Wire all core defensive project domains (Kod + Config + Bulut + Bağımlılık + SCA)
             working_context["full_audit"] = True
             working_context["full_audit_path"] = project_path
-            for key in ("scan_path", "config_path", "cloud_path", "deps_path", "target"):
+            for key in ("scan_path", "config_path", "cloud_path", "deps_path", "sca_path", "target"):
                 if not working_context.get(key):
                     working_context[key] = project_path
 

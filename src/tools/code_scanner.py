@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from src.core.audit import AuditLogger
+from src.core.security_guard import SecurityGuard
 from src.tools.base import BaseTool, ToolResult
 
 _SKIP_DIRS = frozenset(
@@ -44,6 +45,8 @@ _SCANNABLE_EXTENSIONS = frozenset(
         ".ts",
         ".jsx",
         ".tsx",
+        ".php",
+        ".cs",
         ".sh",
         ".ps1",
         ".txt",
@@ -173,6 +176,119 @@ _FALLBACK_PY_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = 
 
 _SAFE_YAML_LOADERS = frozenset({"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"})
 _MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024  # 2 MB
+
+_JS_TS_EXTENSIONS = frozenset({".js", ".ts", ".jsx", ".tsx"})
+_SINGLE_LINE_COMMENT_RE = re.compile(r"^\s*(?://|/\*|\*|#)")
+
+_JS_TS_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = (
+    (
+        "JS-EVAL-FUNCTION",
+        "high",
+        re.compile(r"\b(?:eval\s*\(|new\s+Function\s*\()"),
+        "Dynamic JavaScript code execution via eval() or new Function() detected (CWE-95).",
+        "Remove eval() and new Function(); use JSON.parse() or explicit safe dispatch logic.",
+    ),
+    (
+        "JS-DOM-XSS",
+        "high",
+        re.compile(r"(?:\.(?:innerHTML|outerHTML)\s*=|\bdocument\.write\s*\(|\bdangerouslySetInnerHTML\b)"),
+        "Unsafe DOM HTML injection sink (innerHTML / dangerouslySetInnerHTML) detected (CWE-79).",
+        "Use textContent/innerText or sanitize untrusted HTML with DOMPurify before rendering.",
+    ),
+    (
+        "JS-CHILD-PROCESS-EXEC",
+        "high",
+        re.compile(r"\b(?:child_process\s*\.\s*(?:exec|execSync)\s*\(|(?:exec|execSync)\s*\([^)]*(?:\$\{|\+))"),
+        "OS command execution via child_process.exec() detected (CWE-78).",
+        "Replace exec() with execFile() or spawn() passing an explicit argument array without a shell.",
+    ),
+    (
+        "JS-INSECURE-CORS",
+        "medium",
+        re.compile(
+            r"""(?i)(?:\borigin\s*:\s*["']\*["']|Access-Control-Allow-Origin["']?\s*[:,]\s*["']\*["'])"""
+        ),
+        "Wildcard CORS configuration (origin: '*') allows any external origin (CWE-942).",
+        "Restrict CORS origin to an explicit allowlist of trusted application domains.",
+    ),
+)
+
+_PHP_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = (
+    (
+        "PHP-SQL-INJECTION",
+        "high",
+        re.compile(
+            r"(?i)(?:(?:SELECT\b.+\bFROM|INSERT\s+INTO|UPDATE\b.+\bSET|DELETE\s+FROM)[^;\n]*(?:\$_(?:GET|POST|REQUEST|COOKIE)\b|\.\s*\$[A-Za-z_])|"
+            r"\b(?:mysqli?_query|pg_query|->query)\s*\([^)]*(?:\$_(?:GET|POST|REQUEST|COOKIE)\b|\.\s*\$[A-Za-z_]))"
+        ),
+        "Dynamic PHP SQL query with superglobal or concatenated variable detected (CWE-89).",
+        "Use PDO or mysqli prepared statements with bound parameters instead of interpolating user input.",
+    ),
+    (
+        "PHP-CMD-INJECTION",
+        "high",
+        re.compile(
+            r"\b(?:shell_exec|system|passthru|exec|proc_open|popen)\s*\([^)]*(?:\$_(?:GET|POST|REQUEST|COOKIE)\b|\$[A-Za-z_])"
+        ),
+        "PHP OS command execution function receives dynamic or user-controlled input (CWE-78).",
+        "Avoid shell execution; if unavoidable, enforce strict allowlists and escapeshellarg().",
+    ),
+    (
+        "PHP-UNSERIALIZE",
+        "high",
+        re.compile(r"\bunserialize\s*\("),
+        "Unsafe PHP unserialize() call can lead to PHP Object Injection / RCE (CWE-502).",
+        "Use json_decode() instead of unserialize(), or enforce ['allowed_classes' => false].",
+    ),
+    (
+        "PHP-DYNAMIC-INCLUDE",
+        "high",
+        re.compile(
+            r"\b(?:include|include_once|require|require_once)\b[^;\n]*(?:\$_(?:GET|POST|REQUEST|COOKIE)\b|\$[A-Za-z_])"
+        ),
+        "Dynamic PHP include/require with variable path risks LFI/RFI (CWE-98).",
+        "Map page/template identifiers through a strict server-side allowlist instead of dynamic paths.",
+    ),
+)
+
+_CSHARP_PATTERNS: tuple[tuple[str, str, re.Pattern[str], str, str], ...] = (
+    (
+        "CS-SQL-INJECTION",
+        "high",
+        re.compile(
+            r"""(?:\bnew\s+SqlCommand\s*\([^;\n]*(?:\+|\$["']|string\.Format)|\bCommandText\s*=\s*(?:\$["']|[^;\n]*\+))"""
+        ),
+        "C# SqlCommand constructed with string concatenation or interpolation detected (CWE-89).",
+        "Use parameterized SqlCommand queries via cmd.Parameters.AddWithValue() or Entity Framework parameters.",
+    ),
+    (
+        "CS-CMD-INJECTION",
+        "high",
+        re.compile(
+            r"""\bProcess\.Start\s*\((?!\s*"[^"+$]*"\s*\))[^;\n]+"""
+        ),
+        "C# Process.Start() invoked with dynamic or unvalidated input (CWE-78).",
+        "Use ProcessStartInfo with UseShellExecute = false, fixed executable path, and ArgumentList allowlisting.",
+    ),
+    (
+        "CS-HARDCODED-CONNSTR",
+        "high",
+        re.compile(
+            r"""(?i)(?:Server|Data Source)\s*=[^"\n]*?(?:Password|Pwd)\s*=\s*[^;"'\s]+"""
+        ),
+        "Hardcoded database connection string with embedded password detected in C# code (CWE-798).",
+        "Store connection strings in Managed Identity, Azure Key Vault, or User Secrets / environment variables.",
+    ),
+    (
+        "CS-SSL-BYPASS",
+        "high",
+        re.compile(
+            r"(?:ServerCertificateValidationCallback[^;\n]*(?:=>\s*true|return\s+true)|DangerousAcceptAnyServerCertificateValidator)"
+        ),
+        "C# TLS/SSL certificate validation bypass (always returning true) detected (CWE-295).",
+        "Remove certificate validation overrides and enforce default OS/CA certificate chain validation.",
+    ),
+)
 
 
 def _get_dotted_name(node: ast.AST) -> str:
@@ -452,9 +568,11 @@ class CodeSecurityScanner(BaseTool):
         audit_logger: AuditLogger | None = None,
         audit_db: str | Path = "logs/audit.db",
         allowed_root: str | Path | None = None,
+        security_guard: SecurityGuard | None = None,
     ) -> None:
         self._audit_logger = audit_logger or AuditLogger(db_path=audit_db)
         self._allowed_root = Path(allowed_root).resolve() if allowed_root else None
+        self._security_guard = security_guard or SecurityGuard()
 
     @property
     def name(self) -> str:
@@ -463,9 +581,9 @@ class CodeSecurityScanner(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Performs local static security analysis (SAST) to detect hardcoded secrets, "
-            "API keys, passwords, and insecure Python patterns (eval, exec, shell=True, "
-            "pickle.loads, unsafe yaml.load)."
+            "Performs multi-language local static security analysis (SAST) across Python, "
+            "JavaScript/TypeScript, PHP, and C# to detect hardcoded secrets, SQLi, XSS, "
+            "command injection, unsafe deserialization, and misconfigurations."
         )
 
     def _iter_files(self, root_path: Path) -> list[Path]:
@@ -540,6 +658,60 @@ class CodeSecurityScanner(BaseTool):
         visitor.visit(tree)
         return visitor.findings
 
+    @staticmethod
+    def _scan_regex_language(
+        content: str,
+        rel_file: str,
+        patterns: tuple[tuple[str, str, re.Pattern[str], str, str], ...],
+        *,
+        js_has_child_process: bool = False,
+    ) -> list[dict[str, Any]]:
+        findings: list[dict[str, Any]] = []
+        direct_exec_re = re.compile(r"\b(?:exec|execSync)\s*\(")
+        for line_no, line in enumerate(content.splitlines(), start=1):
+            if _SINGLE_LINE_COMMENT_RE.match(line):
+                continue
+            matched_exec = False
+            for rule_id, severity, pattern, message, recommendation in patterns:
+                if pattern.search(line):
+                    if rule_id == "JS-CHILD-PROCESS-EXEC":
+                        matched_exec = True
+                    findings.append(
+                        {
+                            "severity": severity,
+                            "file": rel_file,
+                            "line": line_no,
+                            "rule_id": rule_id,
+                            "message": message,
+                            "recommendation": recommendation,
+                        }
+                    )
+            if js_has_child_process and not matched_exec and direct_exec_re.search(line):
+                if "require(" not in line and "import " not in line:
+                    findings.append(
+                        {
+                            "severity": "high",
+                            "file": rel_file,
+                            "line": line_no,
+                            "rule_id": "JS-CHILD-PROCESS-EXEC",
+                            "message": "OS command execution via imported child_process exec/execSync() detected (CWE-78).",
+                            "recommendation": "Use execFile() or spawn() with shell: false and an explicit argument array.",
+                        }
+                    )
+        return findings
+
+    def _scan_js_ts_patterns(self, content: str, rel_file: str) -> list[dict[str, Any]]:
+        has_cp = "child_process" in content
+        return self._scan_regex_language(
+            content, rel_file, _JS_TS_PATTERNS, js_has_child_process=has_cp
+        )
+
+    def _scan_php_patterns(self, content: str, rel_file: str) -> list[dict[str, Any]]:
+        return self._scan_regex_language(content, rel_file, _PHP_PATTERNS)
+
+    def _scan_csharp_patterns(self, content: str, rel_file: str) -> list[dict[str, Any]]:
+        return self._scan_regex_language(content, rel_file, _CSHARP_PATTERNS)
+
     def run(self, target: str, **kwargs: Any) -> ToolResult:
         """Scan a local project directory (or file) and log the scan to AuditLogger."""
         start_time = time.perf_counter()
@@ -610,8 +782,19 @@ class CodeSecurityScanner(BaseTool):
                 continue
 
             findings.extend(self._scan_secrets(content, rel_file))
-            if file_path.suffix.lower() == ".py":
+            suffix = file_path.suffix.lower()
+            if suffix == ".py":
                 findings.extend(self._scan_python_patterns(content, rel_file))
+            elif suffix in _JS_TS_EXTENSIONS:
+                findings.extend(self._scan_js_ts_patterns(content, rel_file))
+            elif suffix == ".php":
+                findings.extend(self._scan_php_patterns(content, rel_file))
+            elif suffix == ".cs":
+                findings.extend(self._scan_csharp_patterns(content, rel_file))
+
+        # Apply SecurityGuard redaction to every finding message so no secret ever leaks
+        for finding in findings:
+            finding["message"] = self._security_guard.redact_secrets(str(finding.get("message", "")))
 
         # Sort findings deterministically by severity priority, then file and line
         severity_rank = {"high": 0, "medium": 1, "low": 2}

@@ -17,7 +17,7 @@ class MemoryEntry(BaseModel):
     """Structured record stored in the local security knowledge base."""
 
     id: Optional[int] = None
-    category: Literal["finding", "remediation", "note", "report_summary"]
+    category: Literal["finding", "remediation", "note", "report_summary", "methodology"]
     target: str
     rule_id: Optional[str] = None
     content: str

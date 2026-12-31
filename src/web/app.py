@@ -17,6 +17,7 @@ from src.agents.orchestrator import OrchestratorAgent
 from src.agents.reporting_agent import ReportingAgent
 from src.core.audit import AuditLogger
 from src.core.chat_history import ChatHistoryStore
+from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.tools.base import ToolRegistry
@@ -387,6 +388,12 @@ def create_app(
             "count": len(entries),
             "entries": [entry.model_dump() for entry in entries],
         }
+
+    @application.post("/api/memory/seed")
+    def seed_memory() -> dict[str, Any]:
+        audit_logger, knowledge_base, _ = _get_services()
+        summary = seed_knowledge_base(knowledge_base, audit_logger=audit_logger)
+        return {"status": "SUCCESS", **summary}
 
     @application.get("/api/audit")
     def list_audit_events(limit: int = Query(default=50, ge=1, le=500)) -> dict[str, Any]:

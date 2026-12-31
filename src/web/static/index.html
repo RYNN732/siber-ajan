@@ -612,9 +612,13 @@
       </div>
     </section>
 
-    <!-- Tab 3: Hafıza Arama -->
+    <!-- Tab 4: Hafıza Arama -->
     <section id="panel-memory" class="panel">
-      <h2>Bilgi Tabanı &amp; Hafıza Arama</h2>
+      <div class="section-header">
+        <h2>Bilgi Tabanı &amp; Hafıza Arama</h2>
+        <button class="btn-secondary" id="seed-kb-btn" type="button">Metodolojileri Yükle (Seed KB)</button>
+      </div>
+      <div id="memory-alert" class="alert" style="margin-top:0; margin-bottom:14px;"></div>
       <form id="memory-form" class="search-bar">
         <div class="grow">
           <label for="memory-query">Arama Metni (Kural ID, hedef veya anahtar kelime)</label>
@@ -959,6 +963,34 @@
       } finally {
         btn.disabled = false;
         btn.textContent = "Danışmana Sor";
+      }
+    });
+
+    document.getElementById("seed-kb-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("seed-kb-btn");
+      const alertBox = document.getElementById("memory-alert");
+      btn.disabled = true;
+      btn.textContent = "Yükleniyor...";
+      alertBox.className = "alert";
+      try {
+        const res = await fetch("/api/memory/seed", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Hata: ${data.detail || "Metodolojiler yüklenemedi."}`;
+        } else {
+          alertBox.className = "alert show success";
+          alertBox.textContent =
+            `Metodolojiler yüklendi: ${data.inserted_count} yeni, ${data.updated_count} güncellendi (Toplam: ${data.total_kb_entries}).`;
+          loadMemory();
+          loadStatus();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Metodolojileri Yükle (Seed KB)";
       }
     });
 

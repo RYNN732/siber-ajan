@@ -21,6 +21,7 @@ from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.core.audit import AuditLogger
 from src.core.chat_history import ChatHistoryStore
+from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.scope import ScopeGuard, ScopeViolationError
@@ -79,7 +80,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-15 Full-Audit, Advisor, Multi-Agent & Web)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-16 Full-Audit, Advisor, KB Seeder & Web)"
     )
     parser.add_argument(
         "--target",
@@ -156,6 +157,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="cli",
         dest="session_id",
         help="Chat session identifier used with --ask (default: cli).",
+    )
+    parser.add_argument(
+        "--seed-kb",
+        action="store_true",
+        dest="seed_kb",
+        help="Idempotently seed high-trust cybersecurity methodologies into the local KnowledgeBase.",
     )
     parser.add_argument(
         "--multi-agent",
@@ -529,6 +536,18 @@ def _run_memory_search_mode(args: argparse.Namespace, audit_logger: AuditLogger)
     return 0
 
 
+def _run_seed_kb_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
+    memory_path = args.memory_db or "logs/memory.db"
+    kb = KnowledgeBase(db_path=memory_path)
+    summary = seed_knowledge_base(kb, audit_logger=audit_logger)
+    print(
+        f"[OK] Bilgi tabanı metodoloji beslemesi tamamlandı ({memory_path}): "
+        f"{summary['inserted_count']} yeni eklendi, {summary['updated_count']} güncellendi "
+        f"(toplam kayıt: {summary['total_kb_entries']})."
+    )
+    return 0
+
+
 def _run_ask_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
     memory_path = args.memory_db or str(audit_logger.db_path.parent / "memory.db")
     chat_path = str(audit_logger.db_path.parent / "chat_history.db")
@@ -594,6 +613,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if args.web:
         return _run_web_mode(args, audit_logger)
+
+    if args.seed_kb:
+        return _run_seed_kb_mode(args, audit_logger)
 
     if args.ask is not None:
         return _run_ask_mode(args, audit_logger)
@@ -690,9 +712,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if not args.target or not args.task:
         parser.error(
-            "Provide --web, --ask, --full-audit, --scan-code, --analyze-report, --audit-config, "
-            "--audit-cloud, --forensics, --audit-os, --audit-deps, --memory-search, "
-            "or both --target and --task."
+            "Provide --web, --seed-kb, --ask, --full-audit, --scan-code, --analyze-report, "
+            "--audit-config, --audit-cloud, --forensics, --audit-os, --audit-deps, "
+            "--memory-search, or both --target and --task."
         )
 
     scope_guard = ScopeGuard.from_env()

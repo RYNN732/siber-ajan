@@ -15,6 +15,7 @@
 - **Aşama 13 (Bağımlılık ve Tedarik Zinciri Denetimi + SBOM):** Tamamlandı ve doğrulandı (`DependencySupplyChainAuditor` — `requirements.txt`/`package.json`/`pyproject.toml`, sabitlenmemiş sürüm, riskli paket/install betiği, SimpleSBOM JSON; `--audit-deps` ve Web `audit-deps` modu).
 - **Aşama 14 (Kapsamlı Tek Tık Denetim & Rapor Dışa Aktarma):** Tamamlandı ve doğrulandı (`OrchestratorAgent` `full-audit` akışı: Kod + Config + Bulut + Bağımlılık tek seferde birleşik rapor; `ReportingAgent` `--export-json` yapısal JSON dışa aktarımı; Web panelinde `full-audit` modu ve `GET /api/reports/{filename}/download` tek tık indirme).
 - **Aşama 15 (Uzman Sohbet & CTF/Lab Danışmanı):** Tamamlandı ve doğrulandı (`SecurityAdvisorAgent` RAG + `tier="strong"`, `ChatHistoryStore` SQLite `logs/chat_history.db`, `--ask`, `POST /api/chat`, `GET /api/chat/history` ve panelde **"Uzman Sohbet (CTF & Lab)"** sekmesi).
+- **Aşama 16 (Bilgi Tabanı Metodoloji Besleme):** Tamamlandı ve doğrulandı (`kb_seeder.py` — idempotent `trust_score=1.0`, `category="methodology"` OWASP Top 10, Nmap/Servis yorumlama, Linux/Windows sertleştirme ve CTF/Lab akışı; CLI `--seed-kb` ve Web `POST /api/memory/seed`).
 
 ## Klasör Yapısı
 
@@ -26,13 +27,14 @@ siber-ajan/
 ├── requirements.txt             # Python 3.11 bağımlılıkları (openai, pydantic, dotenv, pytest, fastapi, uvicorn, httpx, PyYAML)
 ├── src/
 │   ├── __init__.py
-│   ├── main.py                  # CLI (--target/--task, --full-audit, --export-json, --scan-code, --analyze-report, --audit-config, --audit-cloud, --forensics, --audit-os, --audit-deps, --multi-agent, --memory-search, --web)
+│   ├── main.py                  # CLI (--target/--task, --full-audit, --export-json, --scan-code, --analyze-report, --audit-config, --audit-cloud, --forensics, --audit-os, --audit-deps, --multi-agent, --memory-search, --seed-kb, --ask, --web)
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── audit.py             # SQLite tabanlı UTC AuditLogger + get_total_tokens_logged()
 │   │   ├── chat_history.py      # SQLite tabanlı ChatHistoryStore (logs/chat_history.db)
+│   │   ├── kb_seeder.py         # Idempotent siber güvenlik metodoloji besleyici (trust_score=1.0)
 │   │   ├── llm_client.py        # Katmanlı OmniRouteClient (tier=fast|strong, last_usage, AuditLogger kaydı)
-│   │   ├── memory.py            # SQLite + FTS5 tabanlı KnowledgeBase & MemoryEntry
+│   │   ├── memory.py            # SQLite + FTS5 tabanlı KnowledgeBase & MemoryEntry (category="methodology" destekli)
 │   │   └── scope.py             # ScopeGuard (IP/CIDR/domain + localhost engeli)
 │   ├── tools/
 │   │   ├── __init__.py
@@ -57,9 +59,9 @@ siber-ajan/
 │   │   └── orchestrator.py      # OrchestratorAgent (hafıza sorgusu + uzman seçimi + full-audit + toplam token özeti)
 │   └── web/
 │       ├── __init__.py
-│       ├── app.py               # Yalnızca 127.0.0.1 yerel FastAPI uygulaması (7 araç, full-audit, /download)
+│       ├── app.py               # Yalnızca 127.0.0.1 yerel FastAPI uygulaması (7 araç, full-audit, /download, /api/chat, /api/memory/seed)
 │       └── static/
-│           └── index.html       # Koyu tema (dark mode) tek sayfa Türkçe yönetim paneli + tek tık rapor indirme
+│           └── index.html       # Koyu tema (dark mode) tek sayfa Türkçe yönetim paneli + Uzman Sohbet + Seed KB + İndir
 ├── tests/
 │   ├── test_core.py
 │   ├── test_tools.py
@@ -72,15 +74,22 @@ siber-ajan/
 │   ├── test_forensics.py
 │   ├── test_os_audit.py
 │   ├── test_deps.py
-│   ├── test_full_audit.py       # Full-audit orkestrasyon, --export-json ve /api/reports/{filename}/download testleri
-│   └── test_advisor.py          # SecurityAdvisorAgent RAG/strong-tier, --ask ve /api/chat testleri
-├── logs/                        # Çalışma zamanı SQLite veritabanları (audit.db, memory.db)
+│   ├── test_full_audit.py
+│   ├── test_advisor.py
+│   └── test_kb_seeder.py        # Idempotent metodoloji besleme, RAG entegrasyonu, --seed-kb ve /api/memory/seed testleri
+├── logs/                        # Çalışma zamanı SQLite veritabanları (audit.db, memory.db, chat_history.db)
 └── reports/                     # Üretilen Markdown/JSON güvenlik raporları
 ```
 
 ## Kullanılabilir CLI Komutları
 
 ```powershell
+# Bilgi Tabanını Yüksek Güvenilirlikli Metodolojilerle Besleme (Aşama 16)
+.\.venv\Scripts\python.exe src\main.py --seed-kb
+
+# Uzman Sohbet & CTF/Lab Danışmanı (Aşama 15)
+.\.venv\Scripts\python.exe src\main.py --ask "OWASP IDOR ve SSRF risklerini nasıl doğrularım?"
+
 # Kapsamlı Tek Tık Denetim (Kod + Config + Bulut + Bağımlılık) + JSON Dışa Aktarım (Aşama 14)
 .\.venv\Scripts\python.exe src\main.py --full-audit . --export-json
 
@@ -93,8 +102,7 @@ siber-ajan/
 .\.venv\Scripts\python.exe src\main.py --forensics path\to\artifact.bin --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-os path\to\os_exports --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-deps . --multi-agent
-.\.venv\Scripts\python.exe src\main.py --memory-search "PY-EVAL"
-.\.venv\Scripts\python.exe src\main.py --ask "Bu HTTP başlıklarında eksik güvenlik ayarları nelerdir?"
+.\.venv\Scripts\python.exe src\main.py --memory-search "OWASP"
 
 # Yerel Yönetim Paneli (yalnızca 127.0.0.1 üzerinde)
 .\.venv\Scripts\python.exe src\main.py --web --port 8000

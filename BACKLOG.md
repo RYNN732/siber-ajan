@@ -39,7 +39,7 @@ Kurallar:
 - src/main.py: --ask "<soru>" CLI parametresi ekle.
 - 	ests/test_advisor.py ile birim ve Web API testlerini yaz.
 
-## Aşama 16 – Bilgi Tabanı Metodoloji Besleme (Cybersecurity Knowledge Seeder)
+## Aşama 16 – Bilgi Tabanı Metodoloji Besleme (Cybersecurity Knowledge Seeder) [TAMAMLANDI]
 - src/core/kb_seeder.py:
   - KnowledgeBase içine yüksek güvenilirlikli (	rust_score=1.0, category="methodology") yapılandırılmış siber güvenlik bilgi paketleri yükleyen modül yaz:
     - OWASP Web Top 10 analiz ve doğrulama metodolojisi (IDOR, SQLi, XSS, SSRF, Auth/Session, Misconfiguration).

@@ -9,7 +9,7 @@ from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from src.agents.advisor_agent import SecurityAdvisorAgent
@@ -22,6 +22,7 @@ from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.security_guard import SecurityGuard, SecurityGuardError
+from src.reporting.pdf_exporter import PdfReportExporter
 from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
@@ -466,6 +467,36 @@ def create_app(
             "rag_hits": advisor_result.metadata.get("rag_hits", 0),
             "report_filename": saved_report_filename,
         }
+
+    @application.get("/api/reports/{report_name:path}/pdf")
+    def export_report_pdf(report_name: str) -> Response:
+        report_file = _safe_resolve_report(reports_path, report_name)
+        if report_file.suffix.lower() != ".md":
+            raise HTTPException(
+                status_code=400,
+                detail="PDF dışa aktarımı yalnızca .md uzantılı raporlar için desteklenir.",
+            )
+
+        audit_logger, _, _ = _get_services()
+        exporter = PdfReportExporter(security_guard=SecurityGuard())
+        pdf_bytes = exporter.export_file_to_pdf_bytes(report_file)
+        pdf_filename = f"{report_file.stem}.pdf"
+
+        audit_logger.log_event(
+            agent_name="web_dashboard",
+            action="pdf_export",
+            target=report_file.name,
+            status="COMPLETED",
+            details={"pdf_filename": pdf_filename, "size_bytes": len(pdf_bytes)},
+        )
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{pdf_filename}"',
+            },
+        )
 
     @application.get("/api/reports/{filename:path}/download")
     def download_report(filename: str) -> FileResponse:

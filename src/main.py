@@ -17,6 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.agents.orchestrator import OrchestratorAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
 from src.core.scope import ScopeGuard, ScopeViolationError
@@ -69,7 +70,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3/4 Core & SAST)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3/4/5 Multi-Agent & SAST)"
     )
     parser.add_argument(
         "--target",
@@ -86,6 +87,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="scan_code",
         help="Local directory or file path to scan for static code security issues.",
+    )
+    parser.add_argument(
+        "--multi-agent",
+        action="store_true",
+        dest="multi_agent",
+        help="Run the full multi-agent pipeline via OrchestratorAgent.",
     )
     parser.add_argument(
         "--model",
@@ -164,6 +171,58 @@ def _build_tool_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(CodeSecurityScanner(audit_logger=audit_logger))
     return registry
+
+
+def _run_multi_agent_mode(
+    args: argparse.Namespace,
+    audit_logger: AuditLogger,
+    parser: argparse.ArgumentParser,
+) -> int:
+    if not args.scan_code and not (args.target and args.task):
+        parser.error(
+            "With --multi-agent, provide --scan-code <path> or both --target and --task."
+        )
+
+    validated_target: str | None = None
+    if args.target:
+        scope_guard = ScopeGuard.from_env()
+        try:
+            validated_target = scope_guard.validate(args.target)
+        except ScopeViolationError as exc:
+            audit_logger.log_event(
+                agent_name=AGENT_NAME,
+                action="scope_validation",
+                target=args.target,
+                status="BLOCKED",
+                details={"reason": str(exc), "task": args.task, "mode": "multi_agent"},
+            )
+            print(f"[BLOCKED] {exc}", file=sys.stderr)
+            return 1
+
+    registry = _build_tool_registry(audit_logger)
+    client = OmniRouteClient()
+    orchestrator = OrchestratorAgent(
+        llm_client=client,
+        audit_logger=audit_logger,
+        tool_registry=registry,
+    )
+
+    context = {
+        "scan_path": args.scan_code,
+        "target": validated_target or args.scan_code,
+        "task": args.task
+        or (f"Multi-agent static code security analysis ({args.scan_code})"),
+        "output_dir": args.output_dir,
+        "model": args.model,
+    }
+
+    result = orchestrator.run(context)
+    if result.status != "SUCCESS":
+        print(f"[ERROR] Multi-agent workflow failed: {result.summary}", file=sys.stderr)
+        return 1
+
+    print(f"[OK] {result.summary}")
+    return 0
 
 
 def _run_code_scan_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
@@ -257,6 +316,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     audit_logger = AuditLogger(db_path=args.audit_db)
+
+    if args.multi_agent:
+        return _run_multi_agent_mode(args, audit_logger, parser)
 
     if args.scan_code:
         return _run_code_scan_mode(args, audit_logger)

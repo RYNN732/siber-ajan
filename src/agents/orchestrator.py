@@ -1,0 +1,319 @@
+"""Orchestrator agent coordinating specialist, verification, and reporting agents."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from src.agents.base import AgentResult, BaseAgent
+from src.agents.code_agent import SourceCodeAnalysisAgent
+from src.agents.reporting_agent import ReportingAgent
+from src.agents.verification_agent import VerificationAgent
+from src.core.audit import AuditLogger
+from src.core.llm_client import OmniRouteClient
+from src.tools.base import ToolRegistry
+from src.tools.code_scanner import CodeSecurityScanner
+
+
+class OrchestratorAgent(BaseAgent):
+    """Coordinates the multi-agent pipeline: Specialists -> Verification -> Reporting."""
+
+    def __init__(
+        self,
+        llm_client: OmniRouteClient | None = None,
+        audit_logger: AuditLogger | None = None,
+        tool_registry: ToolRegistry | None = None,
+        specialists: list[BaseAgent] | None = None,
+        verification_agent: VerificationAgent | None = None,
+        reporting_agent: ReportingAgent | None = None,
+        *,
+        use_llm: bool = True,
+    ) -> None:
+        super().__init__(llm_client=llm_client, audit_logger=audit_logger)
+
+        if tool_registry is None:
+            tool_registry = ToolRegistry()
+            tool_registry.register(CodeSecurityScanner(audit_logger=self.audit_logger))
+        self.tool_registry = tool_registry
+
+        self.specialists: list[BaseAgent] = (
+            list(specialists)
+            if specialists is not None
+            else [
+                SourceCodeAnalysisAgent(
+                    tool_registry=self.tool_registry,
+                    llm_client=self.llm_client,
+                    audit_logger=self.audit_logger,
+                )
+            ]
+        )
+        self.verification_agent = verification_agent or VerificationAgent(
+            llm_client=self.llm_client,
+            audit_logger=self.audit_logger,
+            use_llm=use_llm,
+        )
+        self.reporting_agent = reporting_agent or ReportingAgent(
+            llm_client=self.llm_client,
+            audit_logger=self.audit_logger,
+            use_llm=use_llm,
+        )
+
+    @property
+    def name(self) -> str:
+        return "orchestrator_agent"
+
+    @property
+    def role(self) -> str:
+        return "Multi-Agent Security Workflow Orchestrator"
+
+    def select_specialists(self, context: dict[str, Any]) -> list[BaseAgent]:
+        """Select only the specialist agents relevant to the incoming task context."""
+        scan_path = context.get("scan_path")
+        task_text = str(context.get("task") or "").lower()
+        target = context.get("target")
+
+        needs_code_scan = bool(scan_path)
+        if not needs_code_scan and target:
+            target_path = Path(str(target))
+            if target_path.exists() and any(
+                keyword in task_text for keyword in ("code", "kod", "sast", "scan", "statik")
+            ):
+                needs_code_scan = True
+
+        selected: list[BaseAgent] = []
+        for agent in self.specialists:
+            if isinstance(agent, SourceCodeAnalysisAgent):
+                if needs_code_scan:
+                    selected.append(agent)
+            else:
+                # Custom/future specialist agents can opt-in via `should_run(context)` if defined
+                should_run = getattr(agent, "should_run", None)
+                if callable(should_run):
+                    if should_run(context):
+                        selected.append(agent)
+                else:
+                    selected.append(agent)
+        return selected
+
+    def execute(self, context: dict[str, Any]) -> AgentResult:
+        """Run the orchestrated workflow and audit every stage."""
+        working_context = dict(context)
+        target = str(working_context.get("scan_path") or working_context.get("target") or "unknown")
+        task = str(working_context.get("task") or f"Multi-agent security analysis ({target})")
+        working_context["task"] = task
+
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="orchestration",
+            target=target,
+            status="STARTED",
+            details={"task": task},
+        )
+
+        # Stage 1: Plan & select specialist agents
+        selected_specialists = self.select_specialists(working_context)
+        selected_names = [agent.name for agent in selected_specialists]
+        skipped_names = [
+            agent.name for agent in self.specialists if agent.name not in selected_names
+        ]
+
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="agent_selection",
+            target=target,
+            status="COMPLETED",
+            details={
+                "selected_specialists": selected_names,
+                "skipped_specialists": skipped_names,
+            },
+        )
+
+        stage_results: list[dict[str, Any]] = []
+        executed_agents: list[str] = []
+        collected_findings: list[dict[str, Any]] = list(working_context.get("findings", []))
+
+        # Stage 2: Run selected specialist agents
+        for specialist in selected_specialists:
+            self.audit_logger.log_event(
+                agent_name=self.name,
+                action="specialist_stage",
+                target=target,
+                status="STARTED",
+                details={"specialist": specialist.name},
+            )
+            specialist_result = specialist.execute(working_context)
+            executed_agents.append(specialist.name)
+            stage_results.append(specialist_result.model_dump())
+
+            if specialist_result.status == "FAILED":
+                self.audit_logger.log_event(
+                    agent_name=self.name,
+                    action="specialist_stage",
+                    target=target,
+                    status="FAILED",
+                    details={
+                        "specialist": specialist.name,
+                        "summary": specialist_result.summary,
+                    },
+                )
+                self.audit_logger.log_event(
+                    agent_name=self.name,
+                    action="orchestration",
+                    target=target,
+                    status="FAILED",
+                    details={"failed_agent": specialist.name},
+                )
+                return AgentResult(
+                    agent_name=self.name,
+                    task=task,
+                    status="FAILED",
+                    summary=f"Uzman ajan '{specialist.name}' başarısız oldu: {specialist_result.summary}",
+                    findings=[],
+                    metadata={
+                        "executed_agents": executed_agents,
+                        "skipped_agents": skipped_names,
+                        "stage_results": stage_results,
+                    },
+                )
+
+            collected_findings.extend(specialist_result.findings)
+            self.audit_logger.log_event(
+                agent_name=self.name,
+                action="specialist_stage",
+                target=target,
+                status="COMPLETED",
+                details={
+                    "specialist": specialist.name,
+                    "findings_count": len(specialist_result.findings),
+                },
+            )
+
+        # Stage 3: VerificationAgent
+        verification_context = {
+            **working_context,
+            "findings": collected_findings,
+            "executed_agents": list(executed_agents),
+        }
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="verification_stage",
+            target=target,
+            status="STARTED",
+            details={"input_findings": len(collected_findings)},
+        )
+        verification_result = self.verification_agent.execute(verification_context)
+        executed_agents.append(self.verification_agent.name)
+        stage_results.append(verification_result.model_dump())
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="verification_stage",
+            target=target,
+            status="COMPLETED" if verification_result.status == "SUCCESS" else "FAILED",
+            details={
+                "verified_count": verification_result.metadata.get("verified_count", 0),
+                "false_positive_count": verification_result.metadata.get(
+                    "false_positive_count", 0
+                ),
+            },
+        )
+
+        # Stage 4: ReportingAgent
+        reporting_context = {
+            **working_context,
+            "findings": verification_result.findings,
+            "executed_agents": list(executed_agents),
+            "llm_verification_summary": verification_result.metadata.get(
+                "llm_verification_summary", ""
+            ),
+        }
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="reporting_stage",
+            target=target,
+            status="STARTED",
+            details={"triaged_findings": len(verification_result.findings)},
+        )
+        reporting_result = self.reporting_agent.execute(reporting_context)
+        executed_agents.append(self.reporting_agent.name)
+        stage_results.append(reporting_result.model_dump())
+
+        if reporting_result.status != "SUCCESS":
+            self.audit_logger.log_event(
+                agent_name=self.name,
+                action="reporting_stage",
+                target=target,
+                status="FAILED",
+                details={"summary": reporting_result.summary},
+            )
+            self.audit_logger.log_event(
+                agent_name=self.name,
+                action="orchestration",
+                target=target,
+                status="FAILED",
+                details={"failed_agent": self.reporting_agent.name},
+            )
+            return AgentResult(
+                agent_name=self.name,
+                task=task,
+                status="FAILED",
+                summary=f"Raporlama aşaması başarısız: {reporting_result.summary}",
+                findings=verification_result.findings,
+                metadata={
+                    "executed_agents": executed_agents,
+                    "skipped_agents": skipped_names,
+                    "stage_results": stage_results,
+                },
+            )
+
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="reporting_stage",
+            target=target,
+            status="COMPLETED",
+            details={"report_path": reporting_result.metadata.get("report_path")},
+        )
+
+        report_path = reporting_result.metadata.get("report_path", "")
+        verified_count = reporting_result.metadata.get("verified_count", 0)
+        false_positive_count = reporting_result.metadata.get("false_positive_count", 0)
+        risk_distribution = reporting_result.metadata.get("risk_distribution", {})
+
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="orchestration",
+            target=target,
+            status="COMPLETED",
+            details={
+                "executed_agents": executed_agents,
+                "skipped_agents": skipped_names,
+                "verified_count": verified_count,
+                "false_positive_count": false_positive_count,
+                "report_path": report_path,
+            },
+        )
+
+        return AgentResult(
+            agent_name=self.name,
+            task=task,
+            status="SUCCESS",
+            summary=(
+                f"Çoklu ajan akışı tamamlandı ({' -> '.join(executed_agents)}). "
+                f"{verified_count} bulgu doğrulandı, {false_positive_count} yanlış pozitif elendi. "
+                f"Rapor: {report_path}"
+            ),
+            findings=reporting_result.findings,
+            metadata={
+                "executed_agents": executed_agents,
+                "skipped_agents": skipped_names,
+                "report_path": report_path,
+                "verified_count": verified_count,
+                "false_positive_count": false_positive_count,
+                "risk_distribution": risk_distribution,
+                "triaged_findings": verification_result.findings,
+                "stage_results": stage_results,
+            },
+        )
+
+    def run(self, context: dict[str, Any]) -> AgentResult:
+        """Convenience alias for :meth:`execute`."""
+        return self.execute(context)

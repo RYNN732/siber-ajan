@@ -1,0 +1,352 @@
+"""Reporting agent that produces structured Turkish Markdown security reports."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from src.agents.base import AgentResult, BaseAgent
+from src.core.audit import AuditLogger
+from src.core.llm_client import OmniRouteClient
+
+REPORTING_SYSTEM_PROMPT = (
+    "Sen kıdemli bir uygulama güvenliği (AppSec) mimarısın. "
+    "Sana verilen doğrulanmış güvenlik bulguları ve risk dağılımına dayanarak "
+    "kısa ve profesyonel bir Türkçe yönetici özeti ile öncelikli aksiyon tavsiyeleri yaz. "
+    "Gerçek gizli anahtarları tekrarlama ve istismar kodu üretme."
+)
+
+
+def _sanitize_slug(value: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]+", "_", value).strip("_") or "target"
+
+
+def _escape_md_cell(value: Any) -> str:
+    return str(value).replace("|", "\\|").replace("\n", " ").strip()
+
+
+class ReportingAgent(BaseAgent):
+    """Generates a Turkish Markdown security report from verified findings."""
+
+    def __init__(
+        self,
+        llm_client: OmniRouteClient | None = None,
+        audit_logger: AuditLogger | None = None,
+        *,
+        use_llm: bool = True,
+    ) -> None:
+        super().__init__(llm_client=llm_client, audit_logger=audit_logger)
+        self.use_llm = use_llm
+
+    @property
+    def name(self) -> str:
+        return "reporting_agent"
+
+    @property
+    def role(self) -> str:
+        return "Turkish Technical Security Report Author"
+
+    def _generate_executive_narrative(
+        self,
+        *,
+        target: str,
+        task: str,
+        verified_findings: list[dict[str, Any]],
+        false_positive_count: int,
+        risk_distribution: dict[str, int],
+        model: str | None = None,
+    ) -> str:
+        if self.use_llm:
+            payload = {
+                "target": target,
+                "task": task,
+                "risk_distribution": risk_distribution,
+                "verified_count": len(verified_findings),
+                "false_positive_count": false_positive_count,
+                "verified_findings": [
+                    {
+                        "file": f.get("file"),
+                        "line": f.get("line"),
+                        "rule_id": f.get("rule_id"),
+                        "severity": f.get("severity"),
+                        "confidence": f.get("confidence"),
+                        "message": f.get("message"),
+                    }
+                    for f in verified_findings
+                ],
+            }
+            user_prompt = (
+                "Aşağıdaki doğrulanmış güvenlik bulguları için Türkçe yönetici özeti ve "
+                "öncelikli aksiyon önerileri üret:\n\n"
+                f"{json.dumps(payload, ensure_ascii=False, indent=2)}"
+            )
+            try:
+                narrative = self.llm_client.chat(
+                    system_prompt=REPORTING_SYSTEM_PROMPT,
+                    user_prompt=user_prompt,
+                    model=model,
+                ).strip()
+                if narrative:
+                    return narrative
+            except Exception:
+                pass
+
+        if not verified_findings:
+            return (
+                f"`{target}` hedefinde gerçekleştirilen çoklu ajan güvenlik analizinde "
+                f"doğrulanmış aktif güvenlik bulgusu tespit edilmemiştir "
+                f"(elenen yanlış pozitif sayısı: {false_positive_count})."
+            )
+
+        return (
+            f"`{target}` hedefinde gerçekleştirilen çoklu ajan güvenlik analizinde "
+            f"**{len(verified_findings)} doğrulanmış bulgu** tespit edilmiş, "
+            f"**{false_positive_count} olası yanlış pozitif** doğrulama aşamasında elenmiştir. "
+            f"Risk dağılımı: **{risk_distribution['high']} High**, "
+            f"**{risk_distribution['medium']} Medium**, "
+            f"**{risk_distribution['low']} Low**."
+        )
+
+    def _build_markdown_report(
+        self,
+        *,
+        generated_at: str,
+        target: str,
+        task: str,
+        executed_agents: list[str],
+        executive_narrative: str,
+        verification_summary: str,
+        risk_distribution: dict[str, int],
+        verified_findings: list[dict[str, Any]],
+        false_positives: list[dict[str, Any]],
+    ) -> str:
+        lines: list[str] = [
+            "# Çoklu Ajan Güvenlik Değerlendirme Raporu",
+            "",
+            f"- **Oluşturulma Zamanı (UTC):** {generated_at}",
+            f"- **Hedef:** `{target}`",
+            f"- **Görev:** {task}",
+            f"- **Çalıştırılan Ajanlar:** {', '.join(executed_agents) if executed_agents else 'N/A'}",
+            "",
+            "---",
+            "",
+            "## 1. Yönetici Özeti",
+            "",
+            executive_narrative,
+            "",
+        ]
+
+        if verification_summary:
+            lines.extend(
+                [
+                    "### Doğrulama Değerlendirmesi",
+                    "",
+                    verification_summary,
+                    "",
+                ]
+            )
+
+        lines.extend(
+            [
+                "## 2. Risk Dağılımı ve Doğrulama Özeti",
+                "",
+                "| Kategori | Adet |",
+                "| --- | ---: |",
+                f"| High (Yüksek) | {risk_distribution['high']} |",
+                f"| Medium (Orta) | {risk_distribution['medium']} |",
+                f"| Low (Düşük) | {risk_distribution['low']} |",
+                f"| **Toplam Doğrulanmış Bulgu** | **{len(verified_findings)}** |",
+                f"| Elenen Yanlış Pozitif | {len(false_positives)} |",
+                "",
+                "## 3. Doğrulanmış Bulgular Tablosu",
+                "",
+            ]
+        )
+
+        if verified_findings:
+            lines.extend(
+                [
+                    "| Önem | Kural ID | Dosya:Satır | Güven | Açıklama | Doğrulama Notu |",
+                    "| --- | --- | --- | --- | --- | --- |",
+                ]
+            )
+            for item in verified_findings:
+                severity = _escape_md_cell(str(item.get("severity", "low")).upper())
+                rule_id = _escape_md_cell(item.get("rule_id", "-"))
+                location = _escape_md_cell(f"{item.get('file', '-')}:{item.get('line', 0)}")
+                confidence = _escape_md_cell(item.get("confidence", "-"))
+                message = _escape_md_cell(item.get("message", "-"))
+                note = _escape_md_cell(item.get("verification_note", "-"))
+                lines.append(
+                    f"| {severity} | `{rule_id}` | `{location}` | {confidence} | {message} | {note} |"
+                )
+        else:
+            lines.append("Doğrulanmış güvenlik bulgusu bulunmamaktadır.")
+
+        lines.extend(
+            [
+                "",
+                "## 4. Elenen Yanlış Pozitifler",
+                "",
+                f"Doğrulama aşamasında toplam **{len(false_positives)}** bulgu yanlış pozitif olarak elenmiştir.",
+                "",
+            ]
+        )
+
+        if false_positives:
+            lines.extend(
+                [
+                    "| Kural ID | Dosya:Satır | Güven | Eleme Nedeni |",
+                    "| --- | --- | --- | --- |",
+                ]
+            )
+            for fp in false_positives:
+                rule_id = _escape_md_cell(fp.get("rule_id", "-"))
+                location = _escape_md_cell(f"{fp.get('file', '-')}:{fp.get('line', 0)}")
+                confidence = _escape_md_cell(fp.get("confidence", "low"))
+                note = _escape_md_cell(fp.get("verification_note", "Yanlış pozitif"))
+                lines.append(f"| `{rule_id}` | `{location}` | {confidence} | {note} |")
+
+        lines.extend(
+            [
+                "",
+                "## 5. Somut Çözüm Önerileri",
+                "",
+            ]
+        )
+
+        if verified_findings:
+            seen_rules: set[tuple[str, str]] = set()
+            idx = 1
+            for item in verified_findings:
+                rule_id = str(item.get("rule_id", "GENERAL"))
+                recommendation = str(
+                    item.get("recommendation")
+                    or "Güvenli kodlama pratiklerini uygulayın ve bağımlılıkları gözden geçirin."
+                )
+                location = f"{item.get('file', '-')}:{item.get('line', 0)}"
+                key = (rule_id, location)
+                if key in seen_rules:
+                    continue
+                seen_rules.add(key)
+                lines.append(f"{idx}. **`{rule_id}` (`{location}`):** {recommendation}")
+                idx += 1
+        else:
+            lines.append(
+                "- Mevcut bulgu bulunmamaktadır; CI/CD hattında statik kod analizini düzenli olarak sürdürün."
+            )
+
+        lines.append("")
+        return "\n".join(lines)
+
+    def execute(self, context: dict[str, Any]) -> AgentResult:
+        all_findings: list[dict[str, Any]] = list(context.get("findings", []))
+        target = str(context.get("scan_path") or context.get("target") or "project")
+        task = str(context.get("task") or "Multi-agent security assessment")
+        output_dir = Path(context.get("output_dir") or "reports")
+        executed_agents: list[str] = list(context.get("executed_agents", []))
+        if self.name not in executed_agents:
+            executed_agents.append(self.name)
+        verification_summary = str(context.get("llm_verification_summary") or "")
+        model = context.get("model")
+
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="generate_report",
+            target=target,
+            status="STARTED",
+            details={"total_findings": len(all_findings), "output_dir": str(output_dir)},
+        )
+
+        verified_findings = [f for f in all_findings if f.get("verified", True)]
+        false_positives = [f for f in all_findings if not f.get("verified", True)]
+
+        risk_distribution = {"high": 0, "medium": 0, "low": 0}
+        for item in verified_findings:
+            sev = str(item.get("severity", "low")).lower()
+            if sev in risk_distribution:
+                risk_distribution[sev] += 1
+            else:
+                risk_distribution["low"] += 1
+
+        executive_narrative = self._generate_executive_narrative(
+            target=target,
+            task=task,
+            verified_findings=verified_findings,
+            false_positive_count=len(false_positives),
+            risk_distribution=risk_distribution,
+            model=model,
+        )
+
+        now = datetime.now(timezone.utc)
+        generated_at = now.isoformat()
+        markdown_content = self._build_markdown_report(
+            generated_at=generated_at,
+            target=target,
+            task=task,
+            executed_agents=executed_agents,
+            executive_narrative=executive_narrative,
+            verification_summary=verification_summary,
+            risk_distribution=risk_distribution,
+            verified_findings=verified_findings,
+            false_positives=false_positives,
+        )
+
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            target_label = Path(target).name or target
+            safe_slug = _sanitize_slug(target_label)
+            timestamp_slug = now.strftime("%Y%m%dT%H%M%SZ")
+            report_path = output_dir / f"multi_agent_report_{safe_slug}_{timestamp_slug}.md"
+            report_path.write_text(markdown_content, encoding="utf-8")
+        except OSError as exc:
+            self.audit_logger.log_event(
+                agent_name=self.name,
+                action="generate_report",
+                target=target,
+                status="FAILED",
+                details={"error": str(exc)},
+            )
+            return AgentResult(
+                agent_name=self.name,
+                task=task,
+                status="FAILED",
+                summary=f"Rapor dosyası kaydedilemedi: {exc}",
+                findings=verified_findings,
+                metadata={"error": str(exc)},
+            )
+
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="generate_report",
+            target=target,
+            status="COMPLETED",
+            details={
+                "report_path": str(report_path),
+                "verified_count": len(verified_findings),
+                "false_positive_count": len(false_positives),
+                "risk_distribution": risk_distribution,
+            },
+        )
+
+        return AgentResult(
+            agent_name=self.name,
+            task=task,
+            status="SUCCESS",
+            summary=(
+                f"Türkçe Markdown güvenlik raporu oluşturuldu: {report_path} "
+                f"({len(verified_findings)} doğrulanmış bulgu, "
+                f"{len(false_positives)} elenen yanlış pozitif)."
+            ),
+            findings=verified_findings,
+            metadata={
+                "report_path": str(report_path),
+                "verified_count": len(verified_findings),
+                "false_positive_count": len(false_positives),
+                "risk_distribution": risk_distribution,
+                "report_content": markdown_content,
+            },
+        )

@@ -153,6 +153,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also export an industry-standard SARIF 2.1.0 report (.sarif) alongside the Markdown report.",
     )
     parser.add_argument(
+        "--fail-on",
+        choices=("HIGH", "MEDIUM", "LOW", "high", "medium", "low"),
+        default=None,
+        dest="fail_on",
+        help="Exit with code 2 if any unsuppressed verified finding meets or exceeds this severity (CI/CD quality gate).",
+    )
+    parser.add_argument(
+        "--suppressions-db",
+        default=None,
+        dest="suppressions_db",
+        help="Optional SQLite suppressions database path (defaults to logs/suppressions.db).",
+    )
+    parser.add_argument(
         "--ask",
         default=None,
         dest="ask",
@@ -365,6 +378,16 @@ def _run_multi_agent_mode(
         else "Multi-agent security analysis"
     )
 
+    from src.core.policy import PolicyGate, SuppressionStore
+
+    suppressions_path = args.suppressions_db or str(
+        audit_logger.db_path.parent / "suppressions.db"
+    )
+    suppression_store = SuppressionStore(
+        db_path=suppressions_path,
+        audit_logger=audit_logger,
+    )
+
     context = {
         "full_audit": bool(args.full_audit),
         "full_audit_path": args.full_audit,
@@ -377,6 +400,7 @@ def _run_multi_agent_mode(
         "deps_path": args.audit_deps,
         "export_json": bool(args.export_json),
         "export_sarif": bool(args.export_sarif),
+        "suppression_store": suppression_store,
         "target": (
             validated_target
             or args.full_audit
@@ -403,6 +427,28 @@ def _run_multi_agent_mode(
         print(f"[OK] JSON report exported to: {result.metadata['json_report_path']}")
     if result.metadata.get("sarif_report_path"):
         print(f"[OK] SARIF 2.1.0 report exported to: {result.metadata['sarif_report_path']}")
+
+    if args.fail_on:
+        gate = PolicyGate(load_env=True)
+        if gate.should_fail_on(
+            result.findings,
+            args.fail_on,
+            suppression_store=suppression_store,
+            default_target=str(context.get("target") or ""),
+        ):
+            audit_logger.log_event(
+                agent_name=AGENT_NAME,
+                action="quality_gate",
+                target=str(context.get("target") or ""),
+                status="QUALITY_GATE_FAILED",
+                details={"fail_on": args.fail_on.upper()},
+            )
+            print(
+                f"[FAIL] Quality Gate triggered (--fail-on {args.fail_on.upper()}): "
+                f"unsuppressed findings exceed threshold.",
+                file=sys.stderr,
+            )
+            return 2
     return 0
 
 
@@ -510,6 +556,33 @@ def _run_tool_and_report_mode(
         )
         sarif_path.write_bytes(sarif_bytes)
         print(f"[OK] SARIF 2.1.0 report exported to: {sarif_path}")
+
+    if args.fail_on:
+        from src.core.policy import PolicyGate, SuppressionStore
+
+        sup_path = args.suppressions_db or str(
+            audit_logger.db_path.parent / "suppressions.db"
+        )
+        sup_store = SuppressionStore(db_path=sup_path, audit_logger=audit_logger)
+        gate = PolicyGate(load_env=True)
+        if gate.should_fail_on(
+            result.findings,
+            args.fail_on,
+            suppression_store=sup_store,
+            default_target=target_path,
+        ):
+            audit_logger.log_event(
+                agent_name=AGENT_NAME,
+                action="quality_gate",
+                target=target_path,
+                status="QUALITY_GATE_FAILED",
+                details={"fail_on": args.fail_on.upper()},
+            )
+            print(
+                f"[FAIL] Quality Gate triggered (--fail-on {args.fail_on.upper()}).",
+                file=sys.stderr,
+            )
+            return 2
     return 0
 
 

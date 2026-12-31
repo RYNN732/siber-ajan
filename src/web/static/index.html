@@ -870,7 +870,10 @@
     <!-- Tab 2: Raporlar -->
     <section id="panel-reports" class="panel">
       <div class="section-header">
-        <h2>Üretilen Güvenlik Raporları</h2>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <h2>Üretilen Güvenlik Raporları</h2>
+          <span id="report-gate-badge" class="pill" style="display:none;"></span>
+        </div>
         <div style="display:flex; gap:8px;">
           <a class="btn-secondary" id="download-pdf-btn" style="display:none; text-decoration:none; border-color:var(--accent); color:#7dd3fc;" href="#" download>PDF İndir</a>
           <a class="btn-secondary" id="download-sarif-btn" style="display:none; text-decoration:none; border-color:var(--success); color:#86efac;" href="#" download>SARIF İndir</a>
@@ -1038,6 +1041,52 @@
           </table>
         </div>
       </div>
+
+      <div class="diff-box">
+        <div class="section-header">
+          <h3 style="font-size:1rem; color:#f8fafc;">İstisna &amp; Risk Kabul Yönetimi (Suppressions)</h3>
+          <span id="suppression-count-pill" class="pill pill-info">0 Aktif</span>
+        </div>
+        <form id="suppression-form" style="margin-bottom:14px;">
+          <div class="form-grid">
+            <div>
+              <label for="sup-fp">Bulgu Parmak İzi (Fingerprint)</label>
+              <input type="text" id="sup-fp" placeholder="Örn: a1b2c3d4e5f60718" required />
+            </div>
+            <div>
+              <label for="sup-rule">Kural ID</label>
+              <input type="text" id="sup-rule" placeholder="Örn: PY-BIND-ALL" required />
+            </div>
+            <div>
+              <label for="sup-reason">Risk Kabul Gerekçesi</label>
+              <input type="text" id="sup-reason" placeholder="Örn: Yalnızca izole lab arayüzünde geçerli" required />
+            </div>
+            <div>
+              <label for="sup-days">Geçerlilik Süresi (Gün)</label>
+              <input type="number" id="sup-days" min="1" max="365" value="30" required />
+            </div>
+          </div>
+          <button type="submit" class="btn" id="sup-submit-btn">İstisna Ekle (Admin)</button>
+        </form>
+        <div id="suppression-alert" class="alert"></div>
+        <div class="table-wrap" style="margin-top:12px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Durum</th>
+                <th>Kural ID</th>
+                <th>Parmak İzi</th>
+                <th>Gerekçe</th>
+                <th>Bitiş (UTC)</th>
+                <th>İşlem</th>
+              </tr>
+            </thead>
+            <tbody id="suppressions-tbody">
+              <tr><td colspan="6" class="muted">İstisna kaydı yok.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- Tab 4: Hafıza Arama -->
@@ -1116,6 +1165,7 @@
       if (tabId === "analytics") {
         loadAnalytics();
         loadSchedules();
+        loadSuppressions();
       }
       if (tabId === "memory") loadMemory();
       if (tabId === "audit") loadAudit();
@@ -1210,6 +1260,7 @@
       const downloadBtn = document.getElementById("download-report-btn");
       const pdfBtn = document.getElementById("download-pdf-btn");
       const sarifBtn = document.getElementById("download-sarif-btn");
+      const gateBadge = document.getElementById("report-gate-badge");
       viewer.innerHTML = '<p class="muted">Rapor yükleniyor...</p>';
       if (downloadBtn) {
         downloadBtn.style.display = "none";
@@ -1219,6 +1270,9 @@
       }
       if (sarifBtn) {
         sarifBtn.style.display = "none";
+      }
+      if (gateBadge) {
+        gateBadge.style.display = "none";
       }
       try {
         const res = await fetch(`/api/reports/${encodeURIComponent(filename)}`);
@@ -1247,6 +1301,22 @@
           sarifBtn.href = `/api/reports/${encodeURIComponent(filename)}/sarif`;
           sarifBtn.setAttribute("download", sarifName);
           sarifBtn.style.display = "inline-block";
+        }
+        if (gateBadge && /\.(md|json)$/i.test(filename)) {
+          try {
+            const gRes = await fetch(`/api/policy/evaluate/${encodeURIComponent(filename)}`);
+            if (gRes.ok) {
+              const gData = await gRes.json();
+              const isPass = gData.status === "PASS";
+              const supCount = (gData.counts && gData.counts.suppressed) || 0;
+              gateBadge.className = `pill ${isPass ? "pill-ok" : "pill-err"}`;
+              gateBadge.textContent =
+                `QUALITY GATE: ${gData.status}` + (supCount > 0 ? ` (${supCount} susturulmuş)` : "");
+              gateBadge.style.display = "inline-block";
+            }
+          } catch (_) {
+            // Optional policy badge
+          }
         }
       } catch (err) {
         viewer.innerHTML = `<p class="muted">Hata: ${escapeHtml(err.message)}</p>`;
@@ -1822,9 +1892,89 @@
       }
     });
 
+    async function loadSuppressions() {
+      const tbody = document.getElementById("suppressions-tbody");
+      const pill = document.getElementById("suppression-count-pill");
+      try {
+        const res = await fetch("/api/suppressions");
+        const data = await res.json();
+        if (!res.ok) {
+          tbody.innerHTML = `<tr><td colspan="6" class="muted">Yüklenemedi: ${escapeHtml(data.detail || "")}</td></tr>`;
+          return;
+        }
+        if (pill) {
+          pill.textContent = `${data.active_count ?? 0} Aktif / ${data.count ?? 0} Toplam`;
+        }
+        const items = data.suppressions || [];
+        if (items.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="muted">Henüz tanımlı istisna yok.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = items
+          .map(
+            (s) =>
+              `<tr>` +
+              `<td><span class="pill ${s.active ? "pill-ok" : "pill-warn"}">${s.active ? "AKTİF" : "SÜRESİ DOLDU"}</span></td>` +
+              `<td><code>${escapeHtml(s.rule_id)}</code></td>` +
+              `<td><code>${escapeHtml(s.fingerprint)}</code></td>` +
+              `<td>${escapeHtml(s.reason)}</td>` +
+              `<td>${escapeHtml(String(s.expires_at || "").slice(0, 19))}</td>` +
+              `<td><button type="button" class="btn-secondary sup-del-btn" data-id="${escapeHtml(s.suppression_id)}" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;">Sil</button></td>` +
+              `</tr>`
+          )
+          .join("");
+
+        tbody.querySelectorAll(".sup-del-btn").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const alertBox = document.getElementById("suppression-alert");
+            const r = await fetch(`/api/suppressions/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
+            const d = await r.json();
+            alertBox.className = r.ok ? "alert show success" : "alert show error";
+            alertBox.textContent = r.ok ? "İstisna kaldırıldı." : `Hata: ${d.detail || "Silinemedi."}`;
+            if (r.ok) loadSuppressions();
+          });
+        });
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted">Hata: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    document.getElementById("suppression-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const alertBox = document.getElementById("suppression-alert");
+      const payload = {
+        fingerprint: document.getElementById("sup-fp").value.trim(),
+        rule_id: document.getElementById("sup-rule").value.trim(),
+        reason: document.getElementById("sup-reason").value.trim(),
+        expires_days: parseInt(document.getElementById("sup-days").value, 10) || 30,
+      };
+      try {
+        const res = await fetch("/api/suppressions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        alertBox.className = res.ok ? "alert show success" : "alert show error";
+        alertBox.textContent = res.ok
+          ? `İstisna eklendi (${data.suppression_id}).`
+          : `Hata: ${data.detail || "Eklenemedi."}`;
+        if (res.ok) {
+          document.getElementById("sup-fp").value = "";
+          document.getElementById("sup-rule").value = "";
+          document.getElementById("sup-reason").value = "";
+          loadSuppressions();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      }
+    });
+
     document.getElementById("refresh-analytics-btn").addEventListener("click", () => {
       loadAnalytics();
       loadSchedules();
+      loadSuppressions();
     });
 
     document.getElementById("refresh-chat-btn").addEventListener("click", () => loadChatHistory());

@@ -37,6 +37,7 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisin
 ### 6. Asenkron Görev Kuyruğu, Zamanlanmış Taramalar & SSRF Korumalı Webhook'lar (`src/core/`)
 - **Asenkron Görev Kuyruğu (`job_manager.py`):** SQLite (`logs/jobs.db`) + `ThreadPoolExecutor(max_workers=2)` ile analiz görevlerini arka planda (`queued` -> `running` -> `completed`/`failed`) yürütür (`POST /api/jobs/run`, `GET /api/jobs`, `GET /api/jobs/{job_id}`).
 - **Zamanlanmış Otonom Tarama Motoru (`scheduler.py`):** Harici bağımlılık olmadan (`threading.Event` + `logs/schedules.db`, `SCHEDULER_ENABLED` varsayılan `false`) periyodik taramaları (en az 5 dk aralık) `JobManager` üzerinden yürütür (`GET/POST /api/schedules`, `DELETE /api/schedules/{id}`, `POST /api/schedules/{id}/trigger`). Yeni taramayı önceki raporla `ReportDiffEngine` üzerinden otomatik karşılaştırıp yeni High/Critical regresyon varsa `WebhookNotifier`'a *"Regression / Yeni Kritik Bulgu"* bildirimi gönderir.
+- **Güvenlik Kalite Kapısı & İstisna Yönetimi (`policy.py`):** `PolicyGate`, `.env` üzerindeki `POLICY_MAX_HIGH` (varsayılan `0`), `POLICY_MAX_MEDIUM` (`5`) ve `POLICY_MAX_LOW` (`-1` / sınırsız) eşiklerine göre raporları `PASS`/`FAIL` olarak değerlendirir (`GET /api/policy/evaluate/{report_name}`, CLI `--fail-on HIGH|MEDIUM|LOW` -> ihlalde çıkış kodu `2`). `SuppressionStore` (`logs/suppressions.db`), admin onaylı ve süreli (`expires_at`) risk kabul istisnalarını yönetir (`GET/POST/DELETE /api/suppressions`); süresi dolan istisnalar otomatik devre dışı kalır ve susturulan bulgular denetim izi için ayrı sayaçta korunur.
 - **Webhook Bildirim Motoru (`notifier.py`):** `WEBHOOK_ENABLED=true` ve `WEBHOOK_MIN_SEVERITY` (varsayılan `HIGH`) üstü bulgu varsa Discord/Slack/Generic JSON uyumlu bildirim gönderir; yalnızca `https://`, izinli `WEBHOOK_ALLOWED_HOSTS`, `follow_redirects=False`, 5 sn timeout, `SecurityGuard.redact_secrets()` maskelemesi ve DNS çözümleme sonrası loopback/RFC1918/metadata IP engeli (`SSRF_BLOCKED`) uygular.
 
 ### 7. GitHub Actions CI/CD Güvenlik Hattı (`.github/workflows/ci.yml`)
@@ -87,9 +88,9 @@ Copy-Item .env.example .env
 #### Opsiyonel Kimlik Doğrulama, RBAC, API Anahtarı ve Hız Sınırı Ayarları (`.env`)
 - `AUTH_ENABLED=true` yapıldığında `/api/health`, `/api/auth/login`, `/api/auth/status` ve `/api/auth/logout` dışındaki tüm `/api/*` uç noktaları kimlik doğrulaması ve rol yetkisi kontrolünden geçer.
 - **RBAC Yetki Matrisi (`AUTH_USERS_JSON` veya `AUTH_API_KEYS`):**
-  - `viewer`: Salt okunur erişim (`GET /api/reports*`, `/api/reports/diff`, `/api/analytics/summary`, `/api/schedules`, `/api/jobs*`, `/api/memory*`, `/api/audit*`, `/api/status`, `/api/health`).
+  - `viewer`: Salt okunur erişim (`GET /api/reports*`, `/api/reports/diff`, `/api/policy/evaluate/*`, `/api/suppressions`, `/api/analytics/summary`, `/api/schedules`, `/api/jobs*`, `/api/memory*`, `/api/audit*`, `/api/status`, `/api/health`).
   - `analyst`: `viewer` yetkileri + analiz başlatma (`POST /api/run`, `POST /api/jobs/run`), zamanlama tetikleme (`POST /api/schedules/{id}/trigger`), rapor yükleme (`POST /api/reports/import`) ve uzman sohbet (`POST /api/chat`).
-  - `admin`: Tüm yetkiler (zamanlama ekleme/silme `POST/DELETE /api/schedules*` ve bilgi tabanı besleme `POST /api/memory/seed` dahil).
+  - `admin`: Tüm yetkiler (istisna ekleme/silme `POST/DELETE /api/suppressions*`, zamanlama ekleme/silme `POST/DELETE /api/schedules*` ve bilgi tabanı besleme `POST /api/memory/seed` dahil).
 - **CI/CD için `X-API-Key`:** `AUTH_API_KEYS=viewer:anahtar1,analyst:anahtar2` tanımlanarak otomasyon/CI script'leri sabit zamanlı doğrulamayla `X-API-Key` başlığı üzerinden API'ye erişebilir.
 - `RATE_LIMIT_ENABLED`, `RATE_LIMIT_GENERAL_PER_MIN` (varsayılan: `120`) ve `RATE_LIMIT_HEAVY_PER_MIN` (varsayılan: `20`) ile hız sınırı ortam bazlı ayarlanabilir.
 
@@ -112,8 +113,8 @@ Tarayıcıdan `http://127.0.0.1:8000` adresini açın. Panel üzerinden:
 ### 2. CLI Kullanım Örnekleri
 
 ```powershell
-# Kapsamlı Tek Tık Denetim (Full Audit + JSON, SARIF 2.1.0 & Markdown Rapor)
-.\.venv\Scripts\python.exe src\main.py --full-audit .\src --export-json --export-sarif
+# Kapsamlı Tek Tık Denetim (Full Audit + JSON, SARIF 2.1.0 & CI Quality Gate --fail-on)
+.\.venv\Scripts\python.exe src\main.py --full-audit .\src --export-json --export-sarif --fail-on HIGH
 
 # Çoklu Ajan Kaynak Kodu SAST Taraması
 .\.venv\Scripts\python.exe src\main.py --scan-code .\src --multi-agent

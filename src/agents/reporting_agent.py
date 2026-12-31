@@ -11,6 +11,7 @@ from typing import Any
 from src.agents.base import AgentResult, BaseAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
+from src.core.policy import PolicyGate
 from src.reporting.sarif_exporter import SarifReportExporter
 
 REPORTING_SYSTEM_PROMPT = (
@@ -132,6 +133,8 @@ class ReportingAgent(BaseAgent):
         false_positives: list[dict[str, Any]],
         historical_context: list[dict[str, Any]],
         recurring_rule_ids: list[str],
+        quality_gate_status: str = "PASS",
+        suppressed_count: int = 0,
     ) -> str:
         lines: list[str] = [
             "# Çoklu Ajan Güvenlik Değerlendirme Raporu",
@@ -140,6 +143,7 @@ class ReportingAgent(BaseAgent):
             f"- **Hedef:** `{target}`",
             f"- **Görev:** {task}",
             f"- **Çalıştırılan Ajanlar:** {', '.join(executed_agents) if executed_agents else 'N/A'}",
+            f"- **Kalite Kapısı (Quality Gate):** **{quality_gate_status}** (Susturulmuş Bulgu: {suppressed_count})",
             "",
             "---",
             "",
@@ -169,7 +173,9 @@ class ReportingAgent(BaseAgent):
                 f"| Medium (Orta) | {risk_distribution['medium']} |",
                 f"| Low (Düşük) | {risk_distribution['low']} |",
                 f"| **Toplam Doğrulanmış Bulgu** | **{len(verified_findings)}** |",
+                f"| Susturulmuş Bulgu (Suppressed) | {suppressed_count} |",
                 f"| Elenen Yanlış Pozitif | {len(false_positives)} |",
+                f"| **Quality Gate Durumu** | **{quality_gate_status}** |",
                 "",
                 "## 3. Doğrulanmış Bulgular Tablosu",
                 "",
@@ -321,6 +327,16 @@ class ReportingAgent(BaseAgent):
         verified_findings = [f for f in all_findings if f.get("verified", True)]
         false_positives = [f for f in all_findings if not f.get("verified", True)]
 
+        suppression_store = context.get("suppression_store")
+        policy_gate = context.get("policy_gate") or PolicyGate(load_env=True)
+        policy_eval = policy_gate.evaluate_findings(
+            verified_findings,
+            suppression_store=suppression_store,
+            default_target=target,
+        )
+        quality_gate_status = str(policy_eval.get("status", "PASS"))
+        suppressed_count = int(policy_eval.get("counts", {}).get("suppressed", 0))
+
         historical_rule_ids = {
             str(entry.get("rule_id"))
             for entry in historical_context
@@ -365,6 +381,8 @@ class ReportingAgent(BaseAgent):
             false_positives=false_positives,
             historical_context=historical_context,
             recurring_rule_ids=recurring_rule_ids,
+            quality_gate_status=quality_gate_status,
+            suppressed_count=suppressed_count,
         )
 
         json_report_path: Path | None = None
@@ -390,7 +408,10 @@ class ReportingAgent(BaseAgent):
                     "verification_summary": verification_summary,
                     "risk_distribution": risk_distribution,
                     "verified_count": len(verified_findings),
+                    "suppressed_count": suppressed_count,
                     "false_positive_count": len(false_positives),
+                    "quality_gate": quality_gate_status,
+                    "policy_evaluation": policy_eval,
                     "verified_findings": verified_findings,
                     "false_positives": false_positives,
                     "historical_context": historical_context,
@@ -436,7 +457,9 @@ class ReportingAgent(BaseAgent):
                 "json_report_path": str(json_report_path) if json_report_path else None,
                 "sarif_report_path": str(sarif_report_path) if sarif_report_path else None,
                 "verified_count": len(verified_findings),
+                "suppressed_count": suppressed_count,
                 "false_positive_count": len(false_positives),
+                "quality_gate": quality_gate_status,
                 "risk_distribution": risk_distribution,
                 "model_tier": "strong",
                 "total_tokens": token_usage["total_tokens"],
@@ -458,7 +481,10 @@ class ReportingAgent(BaseAgent):
                 "json_report_path": str(json_report_path) if json_report_path else None,
                 "sarif_report_path": str(sarif_report_path) if sarif_report_path else None,
                 "verified_count": len(verified_findings),
+                "suppressed_count": suppressed_count,
                 "false_positive_count": len(false_positives),
+                "quality_gate": quality_gate_status,
+                "policy_evaluation": policy_eval,
                 "risk_distribution": risk_distribution,
                 "historical_count": len(historical_context),
                 "recurring_rule_ids": recurring_rule_ids,

@@ -34,6 +34,7 @@ from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.notifier import WebhookNotifier
+from src.core.policy import PolicyGate, SuppressionStore
 from src.core.scheduler import MIN_INTERVAL_MINUTES, ScanScheduler, ScheduleRecord
 from src.core.security_guard import SecurityGuard, SecurityGuardError
 from src.reporting.analytics import SecurityAnalytics
@@ -160,6 +161,15 @@ class CreateScheduleRequest(BaseModel):
     target_path: str = Field(..., min_length=1, max_length=500)
     interval_minutes: int = Field(default=60, ge=MIN_INTERVAL_MINUTES, le=10080)
     enabled: bool = True
+
+
+class CreateSuppressionRequest(BaseModel):
+    """Payload for POST /api/suppressions (admin only)."""
+
+    fingerprint: str = Field(..., min_length=4, max_length=128)
+    rule_id: str = Field(..., min_length=1, max_length=120)
+    reason: str = Field(..., min_length=3, max_length=500)
+    expires_days: int = Field(..., ge=1, le=365)
 
 _LOCAL_PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\[^\s\"'<>|]+|/(?:home|Users|var|etc|tmp|opt|usr|root)/[^\s\"'<>|]+)"
@@ -322,10 +332,12 @@ def create_app(
     chat_db: str | Path | None = None,
     jobs_db: str | Path | None = None,
     schedules_db: str | Path | None = None,
+    suppressions_db: str | Path | None = None,
     llm_client: OmniRouteClient | None = None,
     max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
     auth_manager: AuthManager | None = None,
     webhook_notifier: WebhookNotifier | None = None,
+    policy_gate: PolicyGate | None = None,
     scheduler_enabled: bool | None = None,
     rate_limit_enabled: bool | None = None,
     rate_limit_general: int | None = None,
@@ -342,12 +354,24 @@ def create_app(
     schedules_path = (
         Path(schedules_db) if schedules_db is not None else (audit_path.parent / "schedules.db")
     )
+    suppressions_path = (
+        Path(suppressions_db)
+        if suppressions_db is not None
+        else (audit_path.parent / "suppressions.db")
+    )
 
     active_auth = auth_manager if auth_manager is not None else AuthManager(load_env=True)
     active_notifier = (
         webhook_notifier
         if webhook_notifier is not None
         else WebhookNotifier(audit_db=audit_path, load_env=True)
+    )
+    active_policy_gate = (
+        policy_gate if policy_gate is not None else PolicyGate(load_env=True)
+    )
+    suppression_store = SuppressionStore(
+        db_path=suppressions_path,
+        audit_logger=AuditLogger(db_path=audit_path),
     )
     job_manager = JobManager(
         db_path=jobs_path,
@@ -846,6 +870,8 @@ def create_app(
                 "task": task_text,
                 "output_dir": str(reports_path),
                 "model": request.model,
+                "suppression_store": suppression_store,
+                "policy_gate": active_policy_gate,
             }
             agent_result = orchestrator.run(context)
             if agent_result.status != "SUCCESS":
@@ -1018,6 +1044,60 @@ def create_app(
             security_guard=SecurityGuard(),
         )
         return analytics.get_summary()
+
+    @application.get("/api/suppressions")
+    def list_suppressions(
+        include_expired: bool = Query(default=True),
+        limit: int = Query(default=200, ge=1, le=500),
+    ) -> dict[str, Any]:
+        records = suppression_store.list_suppressions(
+            include_expired=include_expired,
+            limit=limit,
+        )
+        active_count = sum(1 for rec in records if rec.active)
+        return {
+            "count": len(records),
+            "active_count": active_count,
+            "suppressions": [rec.model_dump() for rec in records],
+        }
+
+    @application.post("/api/suppressions", status_code=201)
+    def create_suppression(
+        payload: CreateSuppressionRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        approver = getattr(request.state, "auth_user", None) or "admin"
+        try:
+            record = suppression_store.add_suppression(
+                fingerprint=payload.fingerprint,
+                rule_id=payload.rule_id,
+                reason=payload.reason,
+                approved_by=str(approver),
+                expires_days=payload.expires_days,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return record.model_dump()
+
+    @application.delete("/api/suppressions/{suppression_id}")
+    def delete_suppression(suppression_id: str) -> dict[str, Any]:
+        removed = suppression_store.remove_suppression(suppression_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="İstisna kaydı bulunamadı.")
+        return {"status": "DELETED", "suppression_id": suppression_id}
+
+    @application.get("/api/policy/evaluate/{report_name:path}")
+    def evaluate_report_policy(report_name: str) -> dict[str, Any]:
+        report_file = _safe_resolve_report(reports_path, report_name)
+        if report_file.suffix.lower() not in {".md", ".json"}:
+            raise HTTPException(
+                status_code=400,
+                detail="Quality Gate değerlendirmesi yalnızca .md ve .json raporları için desteklenir.",
+            )
+        return active_policy_gate.evaluate_report_file(
+            report_file,
+            suppression_store=suppression_store,
+        )
 
     @application.get("/api/reports")
     def list_reports() -> dict[str, Any]:

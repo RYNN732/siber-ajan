@@ -21,6 +21,12 @@ from src.core.kb_seeder import (
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase, MemoryEntry
 from src.core.notifier import SSRFBlockedError, WebhookNotifier
+from src.core.policy import (
+    PolicyGate,
+    SuppressionRecord,
+    SuppressionStore,
+    compute_finding_fingerprint,
+)
 from src.core.scheduler import ScanScheduler, ScheduleRecord
 from src.core.scope import ScopeGuard, ScopeViolationError
 from src.core.security_guard import (
@@ -43,6 +49,7 @@ __all__ = [
     "MemoryEntry",
     "OmniRouteClient",
     "PROMPT_INJECTION_GUARD_RULE",
+    "PolicyGate",
     "SESSION_COOKIE_NAME",
     "SSRFBlockedError",
     "ScanScheduler",
@@ -51,8 +58,11 @@ __all__ = [
     "ScopeViolationError",
     "SecurityGuard",
     "SecurityGuardError",
+    "SuppressionRecord",
+    "SuppressionStore",
     "VALID_ROLES",
     "WebhookNotifier",
+    "compute_finding_fingerprint",
     "hash_password",
     "is_role_authorized",
     "seed_knowledge_base",

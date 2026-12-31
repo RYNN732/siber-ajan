@@ -20,8 +20,9 @@ _FONT_CANDIDATES: tuple[tuple[str, str], ...] = (
     (r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\arialbd.ttf"),
     (r"C:\Windows\Fonts\calibri.ttf", r"C:\Windows\Fonts\calibrib.ttf"),
     (r"C:\Windows\Fonts\tahoma.ttf", r"C:\Windows\Fonts\tahomabd.ttf"),
-    # Linux / cross-platform fallbacks
+    # Linux / cross-platform fallbacks (Debian/Ubuntu fonts-dejavu-core, Alpine/RHEL)
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    ("/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf"),
     ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
 )
 
@@ -56,15 +57,31 @@ _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$")
 
 
-def _find_ttf_pair() -> tuple[str | None, str | None]:
-    """Locate an installed TrueType font supporting Turkish glyphs."""
-    windir = os.environ.get("WINDIR", r"C:\Windows")
-    dynamic_candidates = [
-        (str(Path(windir) / "Fonts" / "arial.ttf"), str(Path(windir) / "Fonts" / "arialbd.ttf")),
-        (str(Path(windir) / "Fonts" / "segoeui.ttf"), str(Path(windir) / "Fonts" / "segoeuib.ttf")),
-        *_FONT_CANDIDATES,
-    ]
-    for regular, bold in dynamic_candidates:
+def _find_ttf_pair(
+    candidates: tuple[tuple[str, str], ...] | list[tuple[str, str]] | None = None,
+) -> tuple[str | None, str | None]:
+    """Locate an installed TrueType font supporting Turkish glyphs (Windows & Linux)."""
+    if candidates is not None:
+        search_list = list(candidates)
+    else:
+        search_list = []
+        if os.name == "nt":
+            windir = os.environ.get("WINDIR", r"C:\Windows")
+            search_list.extend(
+                [
+                    (
+                        str(Path(windir) / "Fonts" / "arial.ttf"),
+                        str(Path(windir) / "Fonts" / "arialbd.ttf"),
+                    ),
+                    (
+                        str(Path(windir) / "Fonts" / "segoeui.ttf"),
+                        str(Path(windir) / "Fonts" / "segoeuib.ttf"),
+                    ),
+                ]
+            )
+        search_list.extend(_FONT_CANDIDATES)
+
+    for regular, bold in search_list:
         if Path(regular).is_file():
             bold_path = bold if Path(bold).is_file() else regular
             return regular, bold_path

@@ -1,0 +1,22 @@
+services:
+  siber-ajan:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: siber-ajan:3.2
+    container_name: siber-ajan-web
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./logs:/app/logs
+      - ./reports:/app/reports
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    restart: unless-stopped

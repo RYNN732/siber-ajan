@@ -115,7 +115,28 @@ Tarayıcıdan `http://127.0.0.1:8000` adresini açın. Panel üzerinden:
 .\.venv\Scripts\python.exe src\main.py --ask "Nmap 445/tcp SMB açık port triage adımları nelerdir?"
 ```
 
-### 3. Testleri Çalıştırma
+### 3. Docker ile Çalıştırma (Sertleştirilmiş Konteyner)
+
+Proje, çok aşamalı `python:3.11-slim` tabanlı, root olmayan (`appuser`) ve Türkçe PDF için `fonts-dejavu-core` içeren sertleştirilmiş konteyner tanımıyla gelir:
+
+```powershell
+# 1. .env dosyasının hazır olduğundan emin olun (asla imaj içine kopyalanmaz, env_file ile enjekte edilir)
+Copy-Item .env.example .env
+
+# 2. Konteyneri derleyin ve yalnızca 127.0.0.1:8000 üzerinde başlatın
+docker compose up -d --build
+
+# 3. Sağlık kontrolünü doğrulayın (AUTH_ENABLED=true olsa dahi /api/health 200 döner)
+Invoke-RestMethod http://127.0.0.1:8000/api/health
+```
+
+**Konteyner Güvenlik Sertleştirmeleri:**
+- **Non-Root Çalışma:** Konteyner `appuser` (UID `10001`) ile çalışır; yalnızca `/app/logs` ve `/app/reports` dizinleri yazılabilirdir.
+- **Kısıtlı Çalışma Zamanı:** `security_opt: ["no-new-privileges:true"]`, `cap_drop: ["ALL"]`, `read_only: true` ve `127.0.0.1:8000:8000` loopback port eşlemesi uygulanır.
+- **Gizli Veri İzolasyonu:** `.dockerignore` dosyası `.env`, `.venv/`, `.git/`, `logs/`, `reports/`, `*.db`, `__pycache__/` ve `tests/` dizinlerini imaj bağlamından dışlar.
+- **Otomatik Sağlık Kontrolü:** `HEALTHCHECK` talimatı her 30 saniyede bir `/api/health` uç noktasını kontrol eder.
+
+### 4. Testleri Çalıştırma
 
 ```powershell
 .\.venv\Scripts\pytest.exe tests -v
@@ -129,6 +150,9 @@ Tarayıcıdan `http://127.0.0.1:8000` adresini açın. Panel üzerinden:
 siber-ajan/
 ├── .env.example                 # Ortam değişkeni şablonu (gerçek anahtar içermez)
 ├── .gitignore                   # .env, .venv/, logs/, reports/, *.db hariç tutulur
+├── .dockerignore                # .env, .venv/, .git/, logs/, reports/, *.db, tests/ imajdan dışlanır
+├── Dockerfile                   # Çok aşamalı, non-root (appuser), DejaVu fontlu ve HEALTHCHECK'li imaj
+├── docker-compose.yml           # 127.0.0.1:8000, cap_drop: ALL, no-new-privileges, kalıcı volume'lar
 ├── requirements.txt             # Sabitlenmiş Python bağımlılık sürümleri
 ├── knowledge_base/              # RAG metodoloji ve triage dokümanları (.md)
 ├── src/

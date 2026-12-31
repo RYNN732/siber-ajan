@@ -66,6 +66,7 @@ HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
 )
 AUTH_PUBLIC_API_PATHS: frozenset[str] = frozenset(
     {
+        "/api/health",
         "/api/auth/login",
         "/api/auth/status",
         "/api/auth/logout",
@@ -339,7 +340,7 @@ def create_app(
     application = FastAPI(
         title="Siber Ajan - Yerel Yönetim Paneli",
         description="Modüler otonom savunma güvenliği ajanı için yerel (127.0.0.1) yönetim arayüzü.",
-        version="3.1.0",
+        version="3.2.0",
     )
 
     def _get_services() -> tuple[AuditLogger, KnowledgeBase, ToolRegistry]:
@@ -528,6 +529,11 @@ def create_app(
             raise HTTPException(status_code=500, detail="Dashboard arayüz dosyası bulunamadı.")
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
         return HTMLResponse(content=html, status_code=200)
+
+    @application.get("/api/health")
+    def healthcheck() -> dict[str, str]:
+        """Minimal unauthenticated healthcheck endpoint for Docker/load balancers."""
+        return {"status": "ok", "version": "3.2"}
 
     @application.get("/api/auth/status")
     def get_auth_status(request: Request) -> dict[str, Any]:

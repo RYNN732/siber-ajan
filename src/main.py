@@ -27,6 +27,7 @@ from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
+from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_parser import PassiveReportParser
 
 AGENT_NAME = "siber_ajan_cli"
@@ -75,7 +76,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-11 Multi-Agent, Defensive, Cloud, Forensics, Memory & Web)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-12 Multi-Agent, Defensive, Cloud, Forensics, OS, Memory & Web)"
     )
     parser.add_argument(
         "--target",
@@ -116,6 +117,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="forensics",
         help="Local file path for read-only digital forensics, entropy check, and IOC extraction.",
+    )
+    parser.add_argument(
+        "--audit-os",
+        default=None,
+        dest="audit_os",
+        help="Local file or directory for read-only Linux/Windows OS hardening & PowerShell script audit.",
     )
     parser.add_argument(
         "--multi-agent",
@@ -235,6 +242,7 @@ def _build_tool_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(ConfigHardeningAuditor(audit_logger=audit_logger))
     registry.register(CloudContainerAuditor(audit_logger=audit_logger))
     registry.register(ForensicsArtifactAnalyzer(audit_logger=audit_logger))
+    registry.register(OSSecurityAuditor(audit_logger=audit_logger))
     return registry
 
 
@@ -249,11 +257,12 @@ def _run_multi_agent_mode(
         or args.audit_config
         or args.audit_cloud
         or args.forensics
+        or args.audit_os
     )
     if not has_local_input and not (args.target and args.task):
         parser.error(
             "With --multi-agent, provide --scan-code, --analyze-report, --audit-config, "
-            "--audit-cloud, --forensics, or both --target and --task."
+            "--audit-cloud, --forensics, --audit-os, or both --target and --task."
         )
 
     validated_target: str | None = None
@@ -294,6 +303,8 @@ def _run_multi_agent_mode(
         default_task_parts.append(f"cloud & container security audit ({args.audit_cloud})")
     if args.forensics:
         default_task_parts.append(f"digital forensics & IOC inspection ({args.forensics})")
+    if args.audit_os:
+        default_task_parts.append(f"Linux/Windows OS hardening audit ({args.audit_os})")
     default_task = (
         "Multi-agent " + " & ".join(default_task_parts)
         if default_task_parts
@@ -306,6 +317,7 @@ def _run_multi_agent_mode(
         "config_path": args.audit_config,
         "cloud_path": args.audit_cloud,
         "forensics_path": args.forensics,
+        "os_path": args.audit_os,
         "target": (
             validated_target
             or args.scan_code
@@ -313,6 +325,7 @@ def _run_multi_agent_mode(
             or args.audit_config
             or args.audit_cloud
             or args.forensics
+            or args.audit_os
         ),
         "task": args.task or default_task,
         "output_dir": args.output_dir,
@@ -571,10 +584,22 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             task_label="Digital Forensics & IOC Inspection",
         )
 
+    if args.audit_os:
+        return _run_tool_and_report_mode(
+            args,
+            audit_logger,
+            tool_name="os_security_auditor",
+            target_path=args.audit_os,
+            action_name="os_hardening_report",
+            report_prefix="os_audit",
+            report_title="Linux & Windows İşletim Sistemi Sertleştirme Raporu",
+            task_label="Linux & Windows OS Hardening Audit",
+        )
+
     if not args.target or not args.task:
         parser.error(
             "Provide --web, --scan-code, --analyze-report, --audit-config, --audit-cloud, "
-            "--forensics, --memory-search, or both --target and --task."
+            "--forensics, --audit-os, --memory-search, or both --target and --task."
         )
 
     scope_guard = ScopeGuard.from_env()

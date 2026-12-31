@@ -5,6 +5,7 @@ from src.agents.base import AgentResult, BaseAgent
 from src.agents.code_agent import SourceCodeAnalysisAgent
 from src.agents.forensics_agent import DigitalForensicsAgent
 from src.agents.orchestrator import OrchestratorAgent
+from src.agents.os_agent import OSSecurityAgent
 from src.agents.reporting_agent import ReportingAgent
 from src.agents.verification_agent import VerificationAgent
 
@@ -13,6 +14,7 @@ __all__ = [
     "BaseAgent",
     "DefensiveAnalysisAgent",
     "DigitalForensicsAgent",
+    "OSSecurityAgent",
     "OrchestratorAgent",
     "ReportingAgent",
     "SourceCodeAnalysisAgent",

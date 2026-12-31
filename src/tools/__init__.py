@@ -5,6 +5,7 @@ from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
+from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_parser import PassiveReportParser
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "CodeSecurityScanner",
     "ConfigHardeningAuditor",
     "ForensicsArtifactAnalyzer",
+    "OSSecurityAuditor",
     "PassiveReportParser",
     "ToolRegistry",
     "ToolResult",

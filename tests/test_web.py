@@ -81,7 +81,7 @@ class TestWebDashboardEndpoints:
 
         assert data["status"] == "ok"
         assert data["bind_host"] == "127.0.0.1"
-        assert data["tools_count"] == 5
+        assert data["tools_count"] == 6
         tool_names = {tool["name"] for tool in data["tools"]}
         assert {
             "code_security_scanner",
@@ -89,6 +89,7 @@ class TestWebDashboardEndpoints:
             "passive_report_parser",
             "cloud_container_auditor",
             "forensics_artifact_analyzer",
+            "os_security_auditor",
         }.issubset(tool_names)
         assert data["reports_count"] == 1
         assert data["memory_count"] == 1

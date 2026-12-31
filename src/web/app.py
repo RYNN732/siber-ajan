@@ -22,6 +22,7 @@ from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
+from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_parser import PassiveReportParser
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -31,7 +32,14 @@ INDEX_HTML_PATH = STATIC_DIR / "index.html"
 class RunAnalysisRequest(BaseModel):
     """Request payload for triggering a local defensive analysis run."""
 
-    mode: Literal["scan-code", "audit-config", "analyze-report", "audit-cloud", "forensics"]
+    mode: Literal[
+        "scan-code",
+        "audit-config",
+        "analyze-report",
+        "audit-cloud",
+        "forensics",
+        "audit-os",
+    ]
     path: str = Field(..., min_length=1, description="Local file or directory path to analyze.")
     multi_agent: bool = True
     task: Optional[str] = None
@@ -45,6 +53,7 @@ def _build_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(PassiveReportParser(audit_logger=audit_logger))
     registry.register(CloudContainerAuditor(audit_logger=audit_logger))
     registry.register(ForensicsArtifactAnalyzer(audit_logger=audit_logger))
+    registry.register(OSSecurityAuditor(audit_logger=audit_logger))
     return registry
 
 
@@ -198,6 +207,7 @@ def create_app(
             "analyze-report": "report_path",
             "audit-cloud": "cloud_path",
             "forensics": "forensics_path",
+            "audit-os": "os_path",
         }
         mode_to_tool = {
             "scan-code": "code_security_scanner",
@@ -205,6 +215,7 @@ def create_app(
             "analyze-report": "passive_report_parser",
             "audit-cloud": "cloud_container_auditor",
             "forensics": "forensics_artifact_analyzer",
+            "audit-os": "os_security_auditor",
         }
         mode_labels = {
             "scan-code": "Kaynak Kodu Güvenlik Taraması",
@@ -212,6 +223,7 @@ def create_app(
             "analyze-report": "Pasif Güvenlik Raporu / Log Analizi",
             "audit-cloud": "Bulut ve Container Güvenliği Denetimi",
             "forensics": "Dijital Adli Analiz & IOC Çıkarımı",
+            "audit-os": "Linux & Windows İşletim Sistemi Sertleştirme Denetimi",
         }
 
         task_text = request.task or f"{mode_labels[request.mode]} ({target_path_str})"

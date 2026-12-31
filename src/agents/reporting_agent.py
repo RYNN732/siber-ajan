@@ -288,6 +288,7 @@ class ReportingAgent(BaseAgent):
             or context.get("config_path")
             or context.get("cloud_path")
             or context.get("forensics_path")
+            or context.get("os_path")
             or context.get("target")
             or "project"
         )

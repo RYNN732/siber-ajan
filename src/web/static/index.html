@@ -990,6 +990,18 @@
         </table>
       </div>
 
+      <h3 style="font-size:0.98rem; margin-bottom:10px; color:#f8fafc;">Uyumluluk Çerçevesi Dağılımı (OWASP Top 10 2021 &amp; MITRE ATT&amp;CK)</h3>
+      <div class="form-grid" style="margin-bottom:24px;">
+        <div class="stat-card">
+          <div class="stat-label" style="margin-bottom:8px;">OWASP Top 10 (2021)</div>
+          <div id="an-owasp-list" class="muted">Veri yükleniyor...</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label" style="margin-bottom:8px;">MITRE ATT&amp;CK Teknikleri</div>
+          <div id="an-mitre-list" class="muted">Veri yükleniyor...</div>
+        </div>
+      </div>
+
       <div class="diff-box">
         <div class="section-header">
           <h3 style="font-size:1rem; color:#f8fafc;">Zamanlanmış Otonom Taramalar</h3>
@@ -1115,8 +1127,14 @@
     <!-- Tab 4: Denetim Kayıtları -->
     <section id="panel-audit" class="panel">
       <div class="section-header">
-        <h2>Denetim Kayıtları (Audit Log)</h2>
-        <button class="btn-secondary" id="refresh-audit-btn" type="button">Yenile</button>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <h2>Denetim Kayıtları (Audit Log)</h2>
+          <span id="audit-chain-badge" class="pill" style="display:none;"></span>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn-secondary" id="verify-audit-btn" type="button" style="border-color:var(--accent); color:#7dd3fc;">Bütünlüğü Doğrula (Hash Chain)</button>
+          <button class="btn-secondary" id="refresh-audit-btn" type="button">Yenile</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table>
@@ -1792,6 +1810,40 @@
             )
             .join("");
         }
+
+        const comp = data.compliance_summary || {};
+        const owaspEl = document.getElementById("an-owasp-list");
+        const mitreEl = document.getElementById("an-mitre-list");
+        const owaspDist = comp.owasp_distribution || [];
+        const mitreDist = comp.mitre_distribution || [];
+        if (owaspEl) {
+          owaspEl.innerHTML =
+            owaspDist.length === 0
+              ? '<span class="muted">Eşleşen OWASP bulgusu yok.</span>'
+              : owaspDist
+                  .map(
+                    (o) =>
+                      `<div style="display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid var(--border); font-size:0.84rem;">` +
+                      `<span>${escapeHtml(o.category)}</span>` +
+                      `<span class="pill pill-info">${o.count}</span>` +
+                      `</div>`
+                  )
+                  .join("");
+        }
+        if (mitreEl) {
+          mitreEl.innerHTML =
+            mitreDist.length === 0
+              ? '<span class="muted">Eşleşen MITRE tekniği yok.</span>'
+              : mitreDist
+                  .map(
+                    (m) =>
+                      `<div style="display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px solid var(--border); font-size:0.84rem;">` +
+                      `<span><code>${escapeHtml(m.technique)}</code> ${escapeHtml(m.name)}</span>` +
+                      `<span class="pill pill-warn">${m.count}</span>` +
+                      `</div>`
+                  )
+                  .join("");
+        }
       } catch (err) {
         chartEl.innerHTML = `<p class="muted">Hata: ${escapeHtml(err.message)}</p>`;
       }
@@ -1980,6 +2032,32 @@
     document.getElementById("refresh-chat-btn").addEventListener("click", () => loadChatHistory());
     document.getElementById("refresh-reports-btn").addEventListener("click", () => loadReports());
     document.getElementById("refresh-audit-btn").addEventListener("click", () => loadAudit());
+
+    document.getElementById("verify-audit-btn").addEventListener("click", async () => {
+      const badge = document.getElementById("audit-chain-badge");
+      try {
+        const res = await fetch("/api/audit/verify");
+        const data = await res.json();
+        if (!res.ok) {
+          badge.className = "pill pill-err";
+          badge.textContent = `HATA: ${data.detail || "Doğrulanamadı"}`;
+          badge.style.display = "inline-block";
+          return;
+        }
+        if (data.valid) {
+          badge.className = "pill pill-ok";
+          badge.textContent = `ZİNCİR SAĞLAM (${data.checked_records} kayıt doğrulandı)`;
+        } else {
+          badge.className = "pill pill-err";
+          badge.textContent = `BOZULMA TESPİT EDİLDİ (Kayıt ID: ${data.broken_at_id})`;
+        }
+        badge.style.display = "inline-block";
+      } catch (err) {
+        badge.className = "pill pill-err";
+        badge.textContent = `Doğrulama hatası: ${err.message}`;
+        badge.style.display = "inline-block";
+      }
+    });
 
     document.getElementById("run-diff-btn").addEventListener("click", async () => {
       const baseVal = document.getElementById("diff-base-select").value;

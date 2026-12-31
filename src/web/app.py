@@ -1364,6 +1364,11 @@ def create_app(
             "events": [event.model_dump() for event in events],
         }
 
+    @application.get("/api/audit/verify")
+    def verify_audit_chain() -> dict[str, Any]:
+        audit_logger, _, _ = _get_services()
+        return audit_logger.verify_chain()
+
     @application.post("/api/chat")
     def advisor_chat(request: ChatRequest) -> dict[str, Any]:
         if not request.question.strip() and not request.tool_output.strip():

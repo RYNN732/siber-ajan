@@ -13,6 +13,8 @@ from fpdf.enums import TableCellFillMode
 from fpdf.fonts import FontFace
 
 from src.core.security_guard import SecurityGuard
+from src.reporting.compliance_mapper import ComplianceMapper
+from src.reporting.sarif_exporter import SarifReportExporter
 
 _FONT_CANDIDATES: tuple[tuple[str, str], ...] = (
     # Windows system fonts (full Turkish Unicode support: ğ, ü, ş, ı, İ, ö, ç)
@@ -153,6 +155,7 @@ class PdfReportExporter:
         self.security_guard = security_guard or SecurityGuard()
         self.last_redacted_text: str = ""
         self.last_font_used: str = ""
+        self.last_compliance_summary: dict[str, Any] = {}
 
     @staticmethod
     def _extract_metadata_and_risk(markdown_text: str) -> tuple[str, dict[str, str], dict[str, int]]:
@@ -423,6 +426,44 @@ class PdfReportExporter:
             pdf.multi_cell(0, 5.4, pdf.safe_text(_break_long_tokens(para, 52)))
             pdf.ln(1.2)
             i += 1
+
+        # --- 5. Automated Compliance Mapping Summary (OWASP Top 10 2021 & MITRE ATT&CK) ---
+        _, extracted_findings = SarifReportExporter.extract_findings_from_markdown(redacted_md)
+        compliance_summary = ComplianceMapper(
+            security_guard=self.security_guard
+        ).summarize_findings(extracted_findings)
+        self.last_compliance_summary = compliance_summary
+
+        if compliance_summary.get("total_mapped", 0) > 0:
+            pdf.ln(4)
+            pdf.set_font(font_family, "B", 12)
+            pdf.set_text_color(15, 23, 42)
+            pdf.multi_cell(
+                0,
+                7,
+                pdf.safe_text("Uyumluluk Çerçevesi Eşlemesi (OWASP Top 10 2021 & MITRE ATT&CK)"),
+            )
+            y_comp = pdf.get_y()
+            pdf.set_draw_color(14, 165, 233)
+            pdf.line(14, y_comp, 196, y_comp)
+            pdf.ln(3)
+
+            owasp_rows = [["OWASP Top 10 (2021) Kategorisi", "Bulgu Sayısı"]] + [
+                [item["category"], str(item["count"])]
+                for item in compliance_summary.get("owasp_distribution", [])
+            ]
+            if len(owasp_rows) > 1:
+                self._render_table(pdf, font_family, owasp_rows)
+                pdf.ln(3)
+
+            mitre_rows = [["MITRE ATT&CK Tekniği", "AdET"]] + [
+                [f"{item['technique']} — {item['name']}", str(item["count"])]
+                for item in compliance_summary.get("mitre_distribution", [])
+            ]
+            if len(mitre_rows) > 1:
+                mitre_rows[0][1] = "Bulgu Sayısı"
+                self._render_table(pdf, font_family, mitre_rows)
+                pdf.ln(2)
 
         output = pdf.output()
         return bytes(output)

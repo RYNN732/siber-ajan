@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from src.core.security_guard import SecurityGuard
+from src.reporting.compliance_mapper import ComplianceMapper
 from src.reporting.diff_engine import ReportDiffEngine, _normalize_severity
 
 
@@ -22,6 +23,7 @@ class SecurityAnalytics:
         self.reports_dir = Path(reports_dir)
         self.security_guard = security_guard or SecurityGuard()
         self._diff_engine = ReportDiffEngine(security_guard=self.security_guard)
+        self._compliance_mapper = ComplianceMapper(security_guard=self.security_guard)
 
     def _redact(self, value: Any) -> str:
         if value is None:
@@ -59,6 +61,7 @@ class SecurityAnalytics:
 
         rule_counts: Counter[str] = Counter()
         rule_meta: dict[str, dict[str, str]] = {}
+        all_verified_findings: list[dict[str, Any]] = []
         all_points: list[dict[str, Any]] = []
         totals = {"high": 0, "medium": 0, "low": 0}
 
@@ -69,6 +72,7 @@ class SecurityAnalytics:
             for item in raw_findings:
                 if not isinstance(item, dict) or item.get("verified", True) is False:
                     continue
+                all_verified_findings.append(item)
                 sev = _normalize_severity(item.get("severity"))
                 sev_counts[sev] += 1
                 totals[sev] += 1
@@ -123,6 +127,10 @@ class SecurityAnalytics:
             else:
                 trend = "stable"
 
+        compliance_summary = self._compliance_mapper.summarize_findings(
+            all_verified_findings
+        )
+
         return {
             "total_reports": len(report_files),
             "trend": trend,
@@ -132,4 +140,5 @@ class SecurityAnalytics:
             },
             "timeline": timeline,
             "top_rules": top_rules,
+            "compliance_summary": compliance_summary,
         }

@@ -1,4 +1,4 @@
-"""CLI entry point for the modular autonomous cybersecurity agent MVP."""
+"""CLI entry point for the modular autonomous cybersecurity agent."""
 
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
 from src.core.scope import ScopeGuard, ScopeViolationError
+from src.tools.base import ToolRegistry
+from src.tools.code_scanner import CodeSecurityScanner
 
 AGENT_NAME = "siber_ajan_cli"
 
@@ -40,6 +42,25 @@ SYSTEM_PROMPT_JSON = (
     "payloads or destructive actions."
 )
 
+SYSTEM_PROMPT_CODE_SCAN_TR_MARKDOWN = (
+    "Sen kıdemli bir uygulama güvenliği (AppSec) ve statik kod analizi uzmanısın. "
+    "Verilen statik analiz bulgularını inceleyerek tamamen Türkçe, teknik ve uygulanabilir "
+    "bir güvenlik raporu hazırla. Raporda şu bölümler yer alsın: "
+    "1) Yönetici Özeti ve Risk Dağılımı, "
+    "2) Tespit Edilen Bulguların Teknik Analizi (dosya, satır, kural, önem derecesi ve etki), "
+    "3) Güvenli Kod Örnekleriyle Somut Çözüm Önerileri, "
+    "4) Önceliklendirilmiş İyileştirme Planı. "
+    "Hiçbir gerçek gizli anahtar değerini tekrarlama ve istismar (exploit) kodu üretme."
+)
+
+SYSTEM_PROMPT_CODE_SCAN_TR_JSON = (
+    "Sen kıdemli bir uygulama güvenliği (AppSec) uzmanısın. "
+    "Verilen statik analiz bulguları için SADECE geçerli JSON formatında ve Türkçe olarak "
+    "şu alanları içeren teknik güvenlik raporu üret: "
+    "ozet, risk_dagilimi, bulgular (dosya, satir, kural_id, onem, teknik_aciklama, cozum_onerisi), "
+    "oncelikli_aksiyonlar."
+)
+
 
 def _sanitize_filename_part(value: str) -> str:
     return re.sub(r"[^a-zA-Z0-9._-]+", "_", value).strip("_") or "target"
@@ -48,17 +69,23 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent MVP (Phase 3 Core)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3/4 Core & SAST)"
     )
     parser.add_argument(
         "--target",
-        required=True,
+        default=None,
         help="Authorized target IP, CIDR, or domain to evaluate.",
     )
     parser.add_argument(
         "--task",
-        required=True,
+        default=None,
         help="Assessment or initial discovery planning objective.",
+    )
+    parser.add_argument(
+        "--scan-code",
+        default=None,
+        dest="scan_code",
+        help="Local directory or file path to scan for static code security issues.",
     )
     parser.add_argument(
         "--model",
@@ -91,15 +118,18 @@ def save_report(
     task: str,
     output_format: str,
     output_dir: str | Path = "reports",
+    *,
+    prefix: str = "recon_plan",
+    title: str = "Initial Discovery & Assessment Plan",
 ) -> Path:
-    """Persist the generated assessment plan to the reports directory."""
+    """Persist a generated report to the reports directory."""
     reports_path = Path(output_dir)
     reports_path.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     safe_target = _sanitize_filename_part(target)
     extension = "json" if output_format == "json" else "md"
-    report_file = reports_path / f"recon_plan_{safe_target}_{timestamp}.{extension}"
+    report_file = reports_path / f"{prefix}_{safe_target}_{timestamp}.{extension}"
 
     if output_format == "json":
         try:
@@ -111,14 +141,14 @@ def save_report(
                     "generated_at_utc": datetime.now(timezone.utc).isoformat(),
                     "target": target,
                     "task": task,
-                    "plan_raw": content,
+                    "report_raw": content,
                 },
                 indent=2,
                 ensure_ascii=False,
             )
     else:
         header = (
-            f"# Initial Discovery & Assessment Plan\n\n"
+            f"# {title}\n\n"
             f"- **Generated (UTC):** {datetime.now(timezone.utc).isoformat()}\n"
             f"- **Target:** `{target}`\n"
             f"- **Task:** {task}\n\n"
@@ -130,6 +160,96 @@ def save_report(
     return report_file
 
 
+def _build_tool_registry(audit_logger: AuditLogger) -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(CodeSecurityScanner(audit_logger=audit_logger))
+    return registry
+
+
+def _run_code_scan_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
+    scan_target = args.scan_code
+    registry = _build_tool_registry(audit_logger)
+    scanner = registry.get_tool("code_security_scanner")
+
+    result = scanner.run(scan_target)
+    if not result.success:
+        print(f"[ERROR] Code security scan failed: {result.error}", file=sys.stderr)
+        return 1
+
+    audit_logger.log_event(
+        agent_name=AGENT_NAME,
+        action="code_scan_report",
+        target=scan_target,
+        status="STARTED",
+        details={"findings_count": len(result.findings), "format": args.output_format},
+    )
+
+    system_prompt = (
+        SYSTEM_PROMPT_CODE_SCAN_TR_JSON
+        if args.output_format == "json"
+        else SYSTEM_PROMPT_CODE_SCAN_TR_MARKDOWN
+    )
+    findings_payload = json.dumps(
+        {
+            "target": scan_target,
+            "duration_ms": result.duration_ms,
+            "findings_count": len(result.findings),
+            "findings": result.findings,
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
+    user_prompt = (
+        "Aşağıdaki statik kaynak kodu güvenliği tarama bulgularını değerlendirip "
+        "Türkçe çözüm önerili teknik güvenlik raporu oluştur:\n\n"
+        f"{findings_payload}"
+    )
+
+    try:
+        client = OmniRouteClient()
+        report_content = client.chat(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            model=args.model,
+        )
+        target_label = Path(scan_target).name or scan_target
+        report_path = save_report(
+            content=report_content,
+            target=target_label,
+            task=f"Static Code Security Scan ({scan_target})",
+            output_format=args.output_format,
+            output_dir=args.output_dir,
+            prefix="code_scan",
+            title="Kaynak Kodu Güvenlik Tarama Raporu",
+        )
+    except Exception as exc:
+        audit_logger.log_event(
+            agent_name=AGENT_NAME,
+            action="code_scan_report",
+            target=scan_target,
+            status="FAILED",
+            details={"error": str(exc)},
+        )
+        print(f"[ERROR] Failed to generate code security report: {exc}", file=sys.stderr)
+        return 2
+
+    audit_logger.log_event(
+        agent_name=AGENT_NAME,
+        action="code_scan_report",
+        target=scan_target,
+        status="COMPLETED",
+        details={
+            "report_path": str(report_path),
+            "findings_count": len(result.findings),
+        },
+    )
+    print(
+        f"[OK] Code scan completed ({len(result.findings)} finding(s)). "
+        f"Report saved to: {report_path}"
+    )
+    return 0
+
+
 def run_cli(argv: Sequence[str] | None = None) -> int:
     """Execute the agent CLI workflow and return a process exit code."""
     load_dotenv()
@@ -137,6 +257,13 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     audit_logger = AuditLogger(db_path=args.audit_db)
+
+    if args.scan_code:
+        return _run_code_scan_mode(args, audit_logger)
+
+    if not args.target or not args.task:
+        parser.error("Provide either --scan-code <path> or both --target and --task.")
+
     scope_guard = ScopeGuard.from_env()
 
     try:

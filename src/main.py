@@ -73,7 +73,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-7 Multi-Agent, Defensive & Memory)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-8 Multi-Agent, Defensive, Memory & Web)"
     )
     parser.add_argument(
         "--target",
@@ -127,6 +127,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.5,
         dest="min_trust",
         help="Minimum trust score (0.0-1.0) for --memory-search results (default: 0.5).",
+    )
+    parser.add_argument(
+        "--web",
+        action="store_true",
+        dest="web",
+        help="Start the local-only (127.0.0.1) FastAPI management dashboard.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        dest="port",
+        help="Port for the local management dashboard when --web is set (default: 8000).",
     )
     parser.add_argument(
         "--model",
@@ -416,6 +429,33 @@ def _run_memory_search_mode(args: argparse.Namespace, audit_logger: AuditLogger)
     return 0
 
 
+def _run_web_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
+    import uvicorn
+
+    from src.web.app import create_app
+
+    host = "127.0.0.1"
+    port = int(args.port)
+    memory_path = args.memory_db or "logs/memory.db"
+
+    audit_logger.log_event(
+        agent_name=AGENT_NAME,
+        action="web_dashboard",
+        target=f"{host}:{port}",
+        status="STARTED",
+        details={"host": host, "port": port, "reports_dir": args.output_dir},
+    )
+
+    web_app = create_app(
+        reports_dir=args.output_dir,
+        audit_db=args.audit_db,
+        memory_db=memory_path,
+    )
+    print(f"[OK] Siber Ajan Yerel Yönetim Paneli başlatılıyor: http://{host}:{port}")
+    uvicorn.run(web_app, host=host, port=port)
+    return 0
+
+
 def run_cli(argv: Sequence[str] | None = None) -> int:
     """Execute the agent CLI workflow and return a process exit code."""
     load_dotenv()
@@ -423,6 +463,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     audit_logger = AuditLogger(db_path=args.audit_db)
+
+    if args.web:
+        return _run_web_mode(args, audit_logger)
 
     if args.memory_search is not None:
         return _run_memory_search_mode(args, audit_logger)
@@ -468,7 +511,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if not args.target or not args.task:
         parser.error(
-            "Provide --scan-code, --analyze-report, --audit-config, --memory-search, "
+            "Provide --web, --scan-code, --analyze-report, --audit-config, --memory-search, "
             "or both --target and --task."
         )
 

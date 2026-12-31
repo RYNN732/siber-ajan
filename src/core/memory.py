@@ -291,3 +291,30 @@ class KnowledgeBase:
             return [self._row_to_entry(row) for row in rows]
         finally:
             conn.close()
+
+    def count_entries(self) -> int:
+        """Return total number of stored entries in the knowledge base."""
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM memory_entries").fetchone()
+            return int(row["cnt"]) if row is not None else 0
+        finally:
+            conn.close()
+
+    def list_recent(self, limit: int = 20, min_trust: float = 0.0) -> list[MemoryEntry]:
+        """List recent knowledge base entries filtered by minimum trust score."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM memory_entries
+                WHERE trust_score >= ?
+                ORDER BY updated_at DESC, id DESC
+                LIMIT ?
+                """,
+                (float(min_trust), int(limit)),
+            ).fetchall()
+            return [self._row_to_entry(row) for row in rows]
+        finally:
+            conn.close()

@@ -1,0 +1,308 @@
+"""Local-only (127.0.0.1) FastAPI management dashboard for the cybersecurity agent."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, Optional
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from src.agents.orchestrator import OrchestratorAgent
+from src.agents.reporting_agent import ReportingAgent
+from src.core.audit import AuditLogger
+from src.core.llm_client import OmniRouteClient
+from src.core.memory import KnowledgeBase
+from src.tools.base import ToolRegistry
+from src.tools.code_scanner import CodeSecurityScanner
+from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.report_parser import PassiveReportParser
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+INDEX_HTML_PATH = STATIC_DIR / "index.html"
+
+
+class RunAnalysisRequest(BaseModel):
+    """Request payload for triggering a local defensive analysis run."""
+
+    mode: Literal["scan-code", "audit-config", "analyze-report"]
+    path: str = Field(..., min_length=1, description="Local file or directory path to analyze.")
+    multi_agent: bool = True
+    task: Optional[str] = None
+    model: Optional[str] = None
+
+
+def _build_registry(audit_logger: AuditLogger) -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(CodeSecurityScanner(audit_logger=audit_logger))
+    registry.register(ConfigHardeningAuditor(audit_logger=audit_logger))
+    registry.register(PassiveReportParser(audit_logger=audit_logger))
+    return registry
+
+
+def _safe_resolve_report(reports_dir: Path, filename: str) -> Path:
+    """Resolve a report filename strictly inside reports_dir, blocking path traversal."""
+    if (
+        not filename
+        or "\x00" in filename
+        or "/" in filename
+        or "\\" in filename
+        or ".." in filename
+        or Path(filename).name != filename
+    ):
+        raise HTTPException(status_code=400, detail="Geçersiz rapor dosya adı (path traversal engellendi).")
+
+    base_resolved = reports_dir.resolve()
+    candidate = (base_resolved / filename).resolve()
+    try:
+        candidate.relative_to(base_resolved)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Rapor dizini dışına erişim engellendi.",
+        ) from exc
+
+    if candidate.parent != base_resolved:
+        raise HTTPException(status_code=400, detail="Alt dizin erişimi desteklenmiyor.")
+
+    if not candidate.exists() or not candidate.is_file():
+        raise HTTPException(status_code=404, detail=f"Rapor bulunamadı: {filename}")
+
+    return candidate
+
+
+def _list_report_files(reports_dir: Path) -> list[dict[str, Any]]:
+    if not reports_dir.exists():
+        return []
+
+    entries: list[dict[str, Any]] = []
+    for path in reports_dir.iterdir():
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in {".md", ".json", ".txt"}:
+            continue
+        stat = path.stat()
+        modified_iso = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+        entries.append(
+            {
+                "filename": path.name,
+                "size_bytes": stat.st_size,
+                "modified_at": modified_iso,
+            }
+        )
+
+    entries.sort(key=lambda item: item["modified_at"], reverse=True)
+    return entries
+
+
+def create_app(
+    *,
+    reports_dir: str | Path = "reports",
+    audit_db: str | Path = "logs/audit.db",
+    memory_db: str | Path = "logs/memory.db",
+    llm_client: OmniRouteClient | None = None,
+) -> FastAPI:
+    """Create a configured FastAPI application instance."""
+    reports_path = Path(reports_dir)
+    audit_path = Path(audit_db)
+    memory_path = Path(memory_db)
+
+    application = FastAPI(
+        title="Siber Ajan - Yerel Yönetim Paneli",
+        description="Modüler otonom savunma güvenliği ajanı için yerel (127.0.0.1) yönetim arayüzü.",
+        version="0.8.0",
+    )
+
+    def _get_services() -> tuple[AuditLogger, KnowledgeBase, ToolRegistry]:
+        audit_logger = AuditLogger(db_path=audit_path)
+        knowledge_base = KnowledgeBase(db_path=memory_path)
+        registry = _build_registry(audit_logger)
+        return audit_logger, knowledge_base, registry
+
+    @application.get("/", response_class=HTMLResponse)
+    def serve_dashboard() -> HTMLResponse:
+        if not INDEX_HTML_PATH.is_file():
+            raise HTTPException(status_code=500, detail="Dashboard arayüz dosyası bulunamadı.")
+        html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        return HTMLResponse(content=html, status_code=200)
+
+    @application.get("/api/status")
+    def get_status() -> dict[str, Any]:
+        audit_logger, knowledge_base, registry = _get_services()
+        tools = registry.list_tools()
+        reports = _list_report_files(reports_path)
+        recent_events = audit_logger.get_events(limit=1)
+        last_event = recent_events[0].model_dump() if recent_events else None
+
+        return {
+            "status": "ok",
+            "bind_host": "127.0.0.1",
+            "tools_count": len(tools),
+            "tools": tools,
+            "reports_count": len(reports),
+            "memory_count": knowledge_base.count_entries(),
+            "last_audit_event": last_event,
+        }
+
+    @application.post("/api/run")
+    def run_analysis(request: RunAnalysisRequest) -> dict[str, Any]:
+        audit_logger, knowledge_base, registry = _get_services()
+        target_path_str = request.path.strip()
+        target_path = Path(target_path_str)
+        if not target_path.exists():
+            audit_logger.log_event(
+                agent_name="web_dashboard",
+                action=f"api_run_{request.mode}",
+                target=target_path_str,
+                status="FAILED",
+                details={"error": "Target path does not exist"},
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"Belirtilen yerel yol bulunamadı: '{target_path_str}'",
+            )
+
+        client = llm_client or OmniRouteClient()
+
+        mode_to_context_key = {
+            "scan-code": "scan_path",
+            "audit-config": "config_path",
+            "analyze-report": "report_path",
+        }
+        mode_to_tool = {
+            "scan-code": "code_security_scanner",
+            "audit-config": "config_hardening_auditor",
+            "analyze-report": "passive_report_parser",
+        }
+        mode_labels = {
+            "scan-code": "Kaynak Kodu Güvenlik Taraması",
+            "audit-config": "Yapılandırma Sertleştirme Denetimi",
+            "analyze-report": "Pasif Güvenlik Raporu / Log Analizi",
+        }
+
+        task_text = request.task or f"{mode_labels[request.mode]} ({target_path_str})"
+
+        if request.multi_agent:
+            orchestrator = OrchestratorAgent(
+                llm_client=client,
+                audit_logger=audit_logger,
+                tool_registry=registry,
+                knowledge_base=knowledge_base,
+            )
+            context: dict[str, Any] = {
+                mode_to_context_key[request.mode]: target_path_str,
+                "target": target_path_str,
+                "task": task_text,
+                "output_dir": str(reports_path),
+                "model": request.model,
+            }
+            agent_result = orchestrator.run(context)
+            if agent_result.status != "SUCCESS":
+                raise HTTPException(status_code=500, detail=agent_result.summary)
+
+            saved_path = Path(str(agent_result.metadata.get("report_path", "")))
+            return {
+                "status": "SUCCESS",
+                "mode": request.mode,
+                "multi_agent": True,
+                "summary": agent_result.summary,
+                "report_filename": saved_path.name if saved_path.name else "",
+                "report_path": str(saved_path),
+                "verified_count": agent_result.metadata.get("verified_count", 0),
+                "false_positive_count": agent_result.metadata.get("false_positive_count", 0),
+                "risk_distribution": agent_result.metadata.get("risk_distribution", {}),
+                "executed_agents": agent_result.metadata.get("executed_agents", []),
+            }
+
+        # Single-tool direct run + ReportingAgent (without VerificationAgent)
+        tool_name = mode_to_tool[request.mode]
+        tool = registry.get_tool(tool_name)
+        tool_result = tool.run(target_path_str)
+        if not tool_result.success:
+            raise HTTPException(
+                status_code=500,
+                detail=tool_result.error or f"'{tool_name}' çalıştırılırken hata oluştu.",
+            )
+
+        reporter = ReportingAgent(llm_client=client, audit_logger=audit_logger)
+        report_res = reporter.execute(
+            {
+                mode_to_context_key[request.mode]: target_path_str,
+                "target": target_path_str,
+                "task": task_text,
+                "findings": [
+                    {**f, "verified": True, "confidence": f.get("severity", "medium")}
+                    for f in tool_result.findings
+                ],
+                "executed_agents": [tool_name, reporter.name],
+                "output_dir": str(reports_path),
+                "model": request.model,
+            }
+        )
+        if report_res.status != "SUCCESS":
+            raise HTTPException(status_code=500, detail=report_res.summary)
+
+        saved_path = Path(str(report_res.metadata.get("report_path", "")))
+        return {
+            "status": "SUCCESS",
+            "mode": request.mode,
+            "multi_agent": False,
+            "summary": report_res.summary,
+            "report_filename": saved_path.name if saved_path.name else "",
+            "report_path": str(saved_path),
+            "verified_count": len(tool_result.findings),
+            "false_positive_count": 0,
+            "risk_distribution": report_res.metadata.get("risk_distribution", {}),
+            "executed_agents": [tool_name, reporter.name],
+        }
+
+    @application.get("/api/reports")
+    def list_reports() -> dict[str, Any]:
+        reports = _list_report_files(reports_path)
+        return {"count": len(reports), "reports": reports}
+
+    @application.get("/api/reports/{filename:path}")
+    def get_report(filename: str) -> dict[str, Any]:
+        report_file = _safe_resolve_report(reports_path, filename)
+        content = report_file.read_text(encoding="utf-8", errors="replace")
+        stat = report_file.stat()
+        return {
+            "filename": report_file.name,
+            "size_bytes": stat.st_size,
+            "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+            "content": content,
+        }
+
+    @application.get("/api/memory")
+    def search_memory(
+        q: str = Query(default="", description="Arama metni"),
+        min_trust: float = Query(default=0.5, ge=0.0, le=1.0),
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        _, knowledge_base, _ = _get_services()
+        if q.strip():
+            entries = knowledge_base.search(query=q, limit=limit, min_trust=min_trust)
+        else:
+            entries = knowledge_base.list_recent(limit=limit, min_trust=min_trust)
+        return {
+            "query": q,
+            "min_trust": min_trust,
+            "count": len(entries),
+            "entries": [entry.model_dump() for entry in entries],
+        }
+
+    @application.get("/api/audit")
+    def list_audit_events(limit: int = Query(default=50, ge=1, le=500)) -> dict[str, Any]:
+        audit_logger, _, _ = _get_services()
+        events = audit_logger.get_events(limit=limit)
+        return {
+            "count": len(events),
+            "events": [event.model_dump() for event in events],
+        }
+
+    return application
+
+
+app = create_app()

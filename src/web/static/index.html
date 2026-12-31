@@ -1,0 +1,799 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Siber Ajan — Yerel Yönetim Paneli</title>
+  <style>
+    :root {
+      --bg-primary: #0b1120;
+      --bg-secondary: #111827;
+      --bg-card: #162033;
+      --bg-input: #0f172a;
+      --border: #26334d;
+      --text-main: #e2e8f0;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --radius: 10px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: var(--bg-primary);
+      color: var(--text-main);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand h1 {
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #f8fafc;
+    }
+
+    .brand p {
+      font-size: 0.88rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .badge-local {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      color: #86efac;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+    }
+
+    /* Summary Cards */
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .stat-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+    }
+
+    .stat-label {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .stat-value {
+      font-size: 1.9rem;
+      font-weight: 700;
+      margin-top: 6px;
+      color: #f8fafc;
+    }
+
+    .stat-sub {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Navigation Tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+
+    .tab-btn {
+      background: transparent;
+      color: var(--text-muted);
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-main);
+      background: rgba(56, 189, 248, 0.08);
+    }
+
+    .tab-btn.active {
+      color: #f8fafc;
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .panel {
+      display: none;
+      background: var(--bg-secondary);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+
+    .panel.active {
+      display: block;
+    }
+
+    .panel h2 {
+      font-size: 1.1rem;
+      margin-bottom: 14px;
+      color: #f8fafc;
+    }
+
+    /* Forms */
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      font-weight: 500;
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.92rem;
+      outline: none;
+    }
+
+    input:focus,
+    select:focus {
+      border-color: var(--accent);
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 12px 0 18px;
+      font-size: 0.92rem;
+      color: var(--text-main);
+    }
+
+    .checkbox-row input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+    }
+
+    .btn {
+      background: var(--accent);
+      color: #0b1120;
+      border: none;
+      border-radius: 8px;
+      padding: 10px 18px;
+      font-size: 0.92rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+
+    .btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      background: var(--bg-card);
+      color: var(--text-main);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--accent);
+    }
+
+    .alert {
+      margin-top: 16px;
+      padding: 14px 16px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      display: none;
+    }
+
+    .alert.show {
+      display: block;
+    }
+
+    .alert.success {
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      color: #bbf7d0;
+    }
+
+    .alert.error {
+      background: rgba(239, 68, 68, 0.12);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fecaca;
+    }
+
+    /* Reports Split Layout */
+    .reports-layout {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 18px;
+    }
+
+    @media (max-width: 860px) {
+      .reports-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .report-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 540px;
+      overflow-y: auto;
+    }
+
+    .report-item {
+      text-align: left;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: var(--text-main);
+      cursor: pointer;
+      transition: border-color 0.15s ease;
+    }
+
+    .report-item:hover,
+    .report-item.selected {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.1);
+    }
+
+    .report-item .name {
+      font-size: 0.86rem;
+      font-weight: 600;
+      word-break: break-all;
+    }
+
+    .report-item .meta {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    .report-viewer {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      min-height: 360px;
+      max-height: 540px;
+      overflow: auto;
+    }
+
+    .report-viewer pre {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+      font-size: 0.85rem;
+      color: #e2e8f0;
+    }
+
+    /* Memory Cards */
+    .search-bar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      align-items: flex-end;
+    }
+
+    .search-bar .grow {
+      flex: 1;
+      min-width: 220px;
+    }
+
+    .memory-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .memory-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+
+    .memory-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .pill-info { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+    .pill-ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+    .pill-warn { background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+    .pill-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+    }
+
+    th,
+    td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      color: var(--text-muted);
+      font-weight: 600;
+      background: var(--bg-card);
+    }
+
+    .muted {
+      color: var(--text-muted);
+      font-size: 0.86rem;
+    }
+
+    .section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>Siber Ajan — Yerel Yönetim Paneli</h1>
+        <p>Modüler Savunma Güvenliği Analizi, Hafıza ve Denetim Merkezi</p>
+      </div>
+      <div class="badge-local">
+        <span class="dot"></span>
+        <span>Yalnızca Yerel Erişim (127.0.0.1)</span>
+      </div>
+    </header>
+
+    <section class="summary-grid" aria-label="Sistem Özeti">
+      <div class="stat-card">
+        <div class="stat-label">Kayıtlı Araç Sayısı</div>
+        <div class="stat-value" id="stat-tools">-</div>
+        <div class="stat-sub" id="stat-tools-list">Yükleniyor...</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Rapor Sayısı</div>
+        <div class="stat-value" id="stat-reports">-</div>
+        <div class="stat-sub">reports/ dizinindeki kayıtlar</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Hafıza Kaydı</div>
+        <div class="stat-value" id="stat-memory">-</div>
+        <div class="stat-sub" id="stat-last-audit">Son denetim: -</div>
+      </div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="run" role="tab">Yeni Analiz Başlat</button>
+      <button class="tab-btn" data-tab="reports" role="tab">Raporlar</button>
+      <button class="tab-btn" data-tab="memory" role="tab">Hafıza Arama</button>
+      <button class="tab-btn" data-tab="audit" role="tab">Denetim Kayıtları (Audit Log)</button>
+    </nav>
+
+    <!-- Tab 1: Yeni Analiz Başlat -->
+    <section id="panel-run" class="panel active">
+      <h2>Yeni Savunma Analizi Başlat</h2>
+      <form id="run-form">
+        <div class="form-grid">
+          <div>
+            <label for="run-mode">Analiz Türü</label>
+            <select id="run-mode" name="mode">
+              <option value="scan-code">Kod Tarama (SAST)</option>
+              <option value="audit-config">Yapılandırma Denetimi (Hardening)</option>
+              <option value="analyze-report">Pasif Rapor / Log Analizi</option>
+            </select>
+          </div>
+          <div>
+            <label for="run-path">Yerel Dosya veya Klasör Yolu</label>
+            <input type="text" id="run-path" name="path" placeholder="Örn: src veya Dockerfile veya logs/app.log" required />
+          </div>
+        </div>
+        <div>
+          <label for="run-task">Görev Açıklaması (İsteğe bağlı)</label>
+          <input type="text" id="run-task" name="task" placeholder="Örn: Aylık statik kod ve yapılandırma incelemesi" />
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="run-multi-agent" checked />
+          <span>Çoklu Ajan Orkestrasyonunu Kullan (Uzman Ajan → VerificationAgent → ReportingAgent)</span>
+        </label>
+        <button type="submit" class="btn" id="run-submit-btn">Analizi Başlat</button>
+      </form>
+      <div id="run-alert" class="alert"></div>
+    </section>
+
+    <!-- Tab 2: Raporlar -->
+    <section id="panel-reports" class="panel">
+      <div class="section-header">
+        <h2>Üretilen Güvenlik Raporları</h2>
+        <button class="btn-secondary" id="refresh-reports-btn" type="button">Yenile</button>
+      </div>
+      <div class="reports-layout">
+        <div class="report-list" id="report-list">
+          <p class="muted">Raporlar yükleniyor...</p>
+        </div>
+        <div class="report-viewer" id="report-viewer">
+          <p class="muted">İçeriğini görüntülemek için soldan bir rapor seçin.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Hafıza Arama -->
+    <section id="panel-memory" class="panel">
+      <h2>Bilgi Tabanı &amp; Hafıza Arama</h2>
+      <form id="memory-form" class="search-bar">
+        <div class="grow">
+          <label for="memory-query">Arama Metni (Kural ID, hedef veya anahtar kelime)</label>
+          <input type="text" id="memory-query" placeholder="Örn: PY-EVAL, root, Dockerfile (boş bırakılırsa son kayıtlar)" />
+        </div>
+        <div style="width: 160px;">
+          <label for="memory-min-trust">Min. Güven (0-1)</label>
+          <input type="number" id="memory-min-trust" min="0" max="1" step="0.1" value="0.5" />
+        </div>
+        <button type="submit" class="btn">Ara</button>
+      </form>
+      <div id="memory-results" class="memory-list">
+        <p class="muted">Kayıtları görmek için arama yapın.</p>
+      </div>
+    </section>
+
+    <!-- Tab 4: Denetim Kayıtları -->
+    <section id="panel-audit" class="panel">
+      <div class="section-header">
+        <h2>Denetim Kayıtları (Audit Log)</h2>
+        <button class="btn-secondary" id="refresh-audit-btn" type="button">Yenile</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Zaman (UTC)</th>
+              <th>Ajan</th>
+              <th>İşlem</th>
+              <th>Hedef</th>
+              <th>Durum</th>
+              <th>Detay</th>
+            </tr>
+          </thead>
+          <tbody id="audit-tbody">
+            <tr><td colspan="6" class="muted">Kayıtlar yükleniyor...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text == null ? "" : String(text);
+      return div.innerHTML;
+    }
+
+    function statusPillClass(status) {
+      const upper = String(status || "").toUpperCase();
+      if (upper === "COMPLETED" || upper === "SUCCESS") return "pill-ok";
+      if (upper === "FAILED" || upper === "BLOCKED") return "pill-err";
+      if (upper === "STARTED") return "pill-info";
+      return "pill-warn";
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.tab === tabId);
+      });
+      document.querySelectorAll(".panel").forEach((panel) => {
+        panel.classList.toggle("active", panel.id === "panel-" + tabId);
+      });
+      if (tabId === "reports") loadReports();
+      if (tabId === "memory") loadMemory();
+      if (tabId === "audit") loadAudit();
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    async function loadStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+        document.getElementById("stat-tools").textContent = data.tools_count;
+        document.getElementById("stat-reports").textContent = data.reports_count;
+        document.getElementById("stat-memory").textContent = data.memory_count;
+        const toolNames = (data.tools || []).map((t) => t.name).join(", ");
+        document.getElementById("stat-tools-list").textContent = toolNames || "Kayıtlı araç yok";
+        if (data.last_audit_event) {
+          const ev = data.last_audit_event;
+          document.getElementById("stat-last-audit").textContent =
+            `Son denetim: ${ev.agent_name} / ${ev.action} (${ev.status})`;
+        } else {
+          document.getElementById("stat-last-audit").textContent = "Son denetim: Henüz kayıt yok";
+        }
+      } catch (err) {
+        console.error("Status yüklenemedi:", err);
+      }
+    }
+
+    async function loadReports(selectFilename = null) {
+      const listEl = document.getElementById("report-list");
+      try {
+        const res = await fetch("/api/reports");
+        const data = await res.json();
+        if (!data.reports || data.reports.length === 0) {
+          listEl.innerHTML = '<p class="muted">Henüz kaydedilmiş rapor bulunmuyor.</p>';
+          return;
+        }
+        listEl.innerHTML = "";
+        data.reports.forEach((rep) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "report-item" + (rep.filename === selectFilename ? " selected" : "");
+          btn.innerHTML =
+            `<div class="name">${escapeHtml(rep.filename)}</div>` +
+            `<div class="meta">${escapeHtml(rep.modified_at)} · ${rep.size_bytes} B</div>`;
+          btn.addEventListener("click", () => {
+            document.querySelectorAll(".report-item").forEach((el) => el.classList.remove("selected"));
+            btn.classList.add("selected");
+            viewReport(rep.filename);
+          });
+          listEl.appendChild(btn);
+        });
+        if (selectFilename) {
+          viewReport(selectFilename);
+        }
+      } catch (err) {
+        listEl.innerHTML = `<p class="muted">Raporlar alınamadı: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    async function viewReport(filename) {
+      const viewer = document.getElementById("report-viewer");
+      viewer.innerHTML = '<p class="muted">Rapor yükleniyor...</p>';
+      try {
+        const res = await fetch(`/api/reports/${encodeURIComponent(filename)}`);
+        const data = await res.json();
+        if (!res.ok) {
+          viewer.innerHTML = `<p class="muted">Hata: ${escapeHtml(data.detail || "Rapor açılamadı")}</p>`;
+          return;
+        }
+        const pre = document.createElement("pre");
+        pre.textContent = data.content;
+        viewer.innerHTML = "";
+        viewer.appendChild(pre);
+      } catch (err) {
+        viewer.innerHTML = `<p class="muted">Hata: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    async function loadMemory() {
+      const q = document.getElementById("memory-query").value.trim();
+      const minTrust = document.getElementById("memory-min-trust").value || "0.5";
+      const container = document.getElementById("memory-results");
+      container.innerHTML = '<p class="muted">Aranıyor...</p>';
+      try {
+        const params = new URLSearchParams({ q, min_trust: minTrust, limit: "25" });
+        const res = await fetch(`/api/memory?${params.toString()}`);
+        const data = await res.json();
+        if (!data.entries || data.entries.length === 0) {
+          container.innerHTML = '<p class="muted">Eşleşen hafıza kaydı bulunamadı.</p>';
+          return;
+        }
+        container.innerHTML = data.entries
+          .map(
+            (entry) => `
+          <div class="memory-card">
+            <div class="memory-header">
+              <div>
+                <span class="pill pill-info">${escapeHtml(entry.category)}</span>
+                <strong>${escapeHtml(entry.rule_id || "-")}</strong>
+                <span class="muted">· ${escapeHtml(entry.target)}</span>
+              </div>
+              <span class="pill pill-ok">Güven: ${Number(entry.trust_score).toFixed(2)}</span>
+            </div>
+            <div>${escapeHtml(entry.content)}</div>
+            <div class="muted" style="margin-top:6px;">
+              Kaynak: ${escapeHtml(entry.source)} · Güncelleme: ${escapeHtml(entry.updated_at)}
+            </div>
+          </div>`
+          )
+          .join("");
+      } catch (err) {
+        container.innerHTML = `<p class="muted">Hafıza sorgusu başarısız: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    async function loadAudit() {
+      const tbody = document.getElementById("audit-tbody");
+      try {
+        const res = await fetch("/api/audit?limit=50");
+        const data = await res.json();
+        if (!data.events || data.events.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="muted">Henüz denetim kaydı yok.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = data.events
+          .map(
+            (ev) => `
+          <tr>
+            <td>${escapeHtml(ev.timestamp)}</td>
+            <td>${escapeHtml(ev.agent_name)}</td>
+            <td>${escapeHtml(ev.action)}</td>
+            <td>${escapeHtml(ev.target)}</td>
+            <td><span class="pill ${statusPillClass(ev.status)}">${escapeHtml(ev.status)}</span></td>
+            <td>${escapeHtml(ev.details)}</td>
+          </tr>`
+          )
+          .join("");
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted">Denetim kayıtları yüklenemedi: ${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    document.getElementById("run-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("run-submit-btn");
+      const alertBox = document.getElementById("run-alert");
+      const mode = document.getElementById("run-mode").value;
+      const path = document.getElementById("run-path").value.trim();
+      const task = document.getElementById("run-task").value.trim() || null;
+      const multiAgent = document.getElementById("run-multi-agent").checked;
+
+      btn.disabled = true;
+      btn.textContent = "Çalıştırılıyor...";
+      alertBox.className = "alert";
+
+      try {
+        const res = await fetch("/api/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode, path, task, multi_agent: multiAgent }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Hata: ${data.detail || "Analiz başarısız oldu."}`;
+        } else {
+          alertBox.className = "alert show success";
+          alertBox.innerHTML =
+            `<strong>Analiz tamamlandı.</strong> ${escapeHtml(data.summary)} ` +
+            (data.report_filename
+              ? `<br/><button type="button" class="btn-secondary" style="margin-top:8px;" id="open-latest-report">Raporu Aç (${escapeHtml(data.report_filename)})</button>`
+              : "");
+          const openBtn = document.getElementById("open-latest-report");
+          if (openBtn) {
+            openBtn.addEventListener("click", () => {
+              switchTab("reports");
+              loadReports(data.report_filename);
+            });
+          }
+          loadStatus();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Analizi Başlat";
+      }
+    });
+
+    document.getElementById("memory-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      loadMemory();
+    });
+
+    document.getElementById("refresh-reports-btn").addEventListener("click", () => loadReports());
+    document.getElementById("refresh-audit-btn").addEventListener("click", () => loadAudit());
+
+    // Initial load
+    loadStatus();
+  </script>
+</body>
+</html>

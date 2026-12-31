@@ -517,6 +517,54 @@
       font-weight: 600;
     }
 
+    .diff-box {
+      margin-top: 22px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+    }
+
+    .diff-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 12px;
+      align-items: end;
+      margin-bottom: 14px;
+    }
+
+    @media (max-width: 768px) {
+      .diff-controls {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .diff-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin: 14px 0;
+    }
+
+    .diff-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+
+    .diff-card.fixed { border-color: rgba(34, 197, 94, 0.45); }
+    .diff-card.new { border-color: rgba(239, 68, 68, 0.45); }
+    .diff-card.persistent { border-color: rgba(245, 158, 11, 0.45); }
+
+    .diff-card .num {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin-top: 4px;
+    }
+
+    .diff-card.fixed .num { color: #86efac; }
+    .diff-card.new .num { color: #fca5a5; }
+    .diff-card.persistent .num { color: #fde68a; }
+
     .auth-overlay {
       position: fixed;
       inset: 0;
@@ -778,6 +826,61 @@
           <p class="muted">İçeriğini görüntülemek için soldan bir rapor seçin.</p>
         </div>
       </div>
+
+      <div class="diff-box">
+        <h3 style="font-size:1rem; margin-bottom:10px; color:#f8fafc;">Rapor Karşılaştırma (Diff / Trend Analizi)</h3>
+        <div class="diff-controls">
+          <div>
+            <label for="diff-base-select">Baz Rapor (Önceki)</label>
+            <select id="diff-base-select">
+              <option value="">-- Baz rapor seçin --</option>
+            </select>
+          </div>
+          <div>
+            <label for="diff-target-select">Hedef Rapor (Yeni)</label>
+            <select id="diff-target-select">
+              <option value="">-- Hedef rapor seçin --</option>
+            </select>
+          </div>
+          <button type="button" class="btn" id="run-diff-btn">Karşılaştır (Diff)</button>
+        </div>
+        <div id="diff-alert" class="alert"></div>
+        <div id="diff-results" style="display:none;">
+          <div class="diff-cards">
+            <div class="diff-card fixed">
+              <div class="stat-label">Kapatılan (Fixed)</div>
+              <div class="num" id="diff-fixed-count">0</div>
+            </div>
+            <div class="diff-card new">
+              <div class="stat-label">Yeni (New)</div>
+              <div class="num" id="diff-new-count">0</div>
+            </div>
+            <div class="diff-card persistent">
+              <div class="stat-label">Devam Eden (Persistent)</div>
+              <div class="num" id="diff-persistent-count">0</div>
+            </div>
+            <div class="diff-card">
+              <div class="stat-label">Risk Trendi</div>
+              <div class="num" id="diff-trend-status" style="font-size:1.15rem;">-</div>
+              <div class="stat-sub" id="diff-risk-delta"></div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Durum</th>
+                  <th>Önem</th>
+                  <th>Kural ID</th>
+                  <th>Dosya / Hedef</th>
+                  <th>Açıklama</th>
+                </tr>
+              </thead>
+              <tbody id="diff-findings-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- Tab 4: Hafıza Arama -->
@@ -897,7 +1000,25 @@
           return;
         }
         listEl.innerHTML = "";
+        const baseSel = document.getElementById("diff-base-select");
+        const targetSel = document.getElementById("diff-target-select");
+        const prevBase = baseSel ? baseSel.value : "";
+        const prevTarget = targetSel ? targetSel.value : "";
+        if (baseSel && targetSel) {
+          baseSel.innerHTML = '<option value="">-- Baz rapor seçin --</option>';
+          targetSel.innerHTML = '<option value="">-- Hedef rapor seçin --</option>';
+        }
         data.reports.forEach((rep) => {
+          if (baseSel && targetSel && /\.(md|json)$/i.test(rep.filename)) {
+            const optA = document.createElement("option");
+            optA.value = rep.filename;
+            optA.textContent = rep.filename;
+            baseSel.appendChild(optA);
+            const optB = document.createElement("option");
+            optB.value = rep.filename;
+            optB.textContent = rep.filename;
+            targetSel.appendChild(optB);
+          }
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "report-item" + (rep.filename === selectFilename ? " selected" : "");
@@ -913,6 +1034,10 @@
         });
         if (selectFilename) {
           viewReport(selectFilename);
+        }
+        if (baseSel && targetSel) {
+          if (prevBase) baseSel.value = prevBase;
+          if (prevTarget) targetSel.value = prevTarget;
         }
       } catch (err) {
         listEl.innerHTML = `<p class="muted">Raporlar alınamadı: ${escapeHtml(err.message)}</p>`;
@@ -1285,6 +1410,77 @@
     document.getElementById("refresh-chat-btn").addEventListener("click", () => loadChatHistory());
     document.getElementById("refresh-reports-btn").addEventListener("click", () => loadReports());
     document.getElementById("refresh-audit-btn").addEventListener("click", () => loadAudit());
+
+    document.getElementById("run-diff-btn").addEventListener("click", async () => {
+      const baseVal = document.getElementById("diff-base-select").value;
+      const targetVal = document.getElementById("diff-target-select").value;
+      const alertBox = document.getElementById("diff-alert");
+      const resultsBox = document.getElementById("diff-results");
+      alertBox.className = "alert";
+      resultsBox.style.display = "none";
+
+      if (!baseVal || !targetVal) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = "Lütfen hem baz (önceki) hem de hedef (yeni) raporu seçin.";
+        return;
+      }
+
+      try {
+        const params = new URLSearchParams({ base: baseVal, target: targetVal });
+        const res = await fetch(`/api/reports/diff?${params.toString()}`);
+        const data = await res.json();
+        if (!res.ok) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Hata: ${data.detail || "Karşılaştırma yapılamadı."}`;
+          return;
+        }
+
+        document.getElementById("diff-fixed-count").textContent = data.summary.fixed_count;
+        document.getElementById("diff-new-count").textContent = data.summary.new_count;
+        document.getElementById("diff-persistent-count").textContent = data.summary.persistent_count;
+
+        const trendMap = {
+          improved: "İyileşti (Improved)",
+          regressed: "Geriledi (Regressed)",
+          unchanged: "Değişmedi (Unchanged)",
+        };
+        const statusKey = (data.risk_delta && data.risk_delta.status) || "unchanged";
+        document.getElementById("diff-trend-status").textContent = trendMap[statusKey] || statusKey;
+        const d = (data.risk_delta && data.risk_delta.delta) || { high: 0, medium: 0, low: 0 };
+        const fmt = (n) => (n > 0 ? `+${n}` : `${n}`);
+        document.getElementById("diff-risk-delta").textContent =
+          `H: ${fmt(d.high)} · M: ${fmt(d.medium)} · L: ${fmt(d.low)}`;
+
+        const rows = [
+          ...(data.new || []).map((f) => ({ ...f, _cat: "YENİ", _pill: "pill-err" })),
+          ...(data.persistent || []).map((f) => ({ ...f, _cat: "DEVAM EDİYOR", _pill: "pill-warn" })),
+          ...(data.fixed || []).map((f) => ({ ...f, _cat: "KAPATILDI", _pill: "pill-ok" })),
+        ];
+        const tbody = document.getElementById("diff-findings-body");
+        if (rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="5" class="muted">İki raporda da doğrulanmış bulgu bulunmuyor.</td></tr>';
+        } else {
+          tbody.innerHTML = rows
+            .map((item) => {
+              const loc = item.line ? `${item.file}:${item.line}` : item.file;
+              return (
+                `<tr>` +
+                `<td><span class="pill ${item._pill}">${item._cat}</span></td>` +
+                `<td>${escapeHtml((item.severity || "").toUpperCase())}</td>` +
+                `<td><code>${escapeHtml(item.rule_id)}</code></td>` +
+                `<td>${escapeHtml(loc)}</td>` +
+                `<td>${escapeHtml(item.message || "-")}</td>` +
+                `</tr>`
+              );
+            })
+            .join("");
+        }
+        resultsBox.style.display = "block";
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      }
+    });
 
     // Authentication UI & initial boot
     const authOverlay = document.getElementById("auth-overlay");

@@ -22,12 +22,18 @@ from src.agents.orchestrator import OrchestratorAgent
 from src.agents.reporting_agent import ReportingAgent
 from src.agents.verification_agent import VerificationAgent
 from src.core.audit import AuditLogger
-from src.core.auth import AuthManager, SESSION_COOKIE_NAME
+from src.core.auth import (
+    API_KEY_HEADER_NAME,
+    AuthManager,
+    SESSION_COOKIE_NAME,
+    is_role_authorized,
+)
 from src.core.chat_history import ChatHistoryStore
 from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.security_guard import SecurityGuard, SecurityGuardError
+from src.reporting.diff_engine import ReportDiffEngine
 from src.reporting.pdf_exporter import PdfReportExporter
 from src.reporting.sarif_exporter import SarifReportExporter
 from src.tools.base import ToolRegistry
@@ -433,18 +439,32 @@ def create_app(
                     headers={**SECURITY_HEADERS, "Retry-After": str(retry_after)},
                 )
 
-        # 4. Optional Authentication Guard for /api/* (when AUTH_ENABLED=true)
+        # 4. Optional Authentication (Cookie / Bearer / X-API-Key) + RBAC for /api/*
         if (
             active_auth.enabled
             and req_path.startswith("/api/")
             and req_path not in AUTH_PUBLIC_API_PATHS
         ):
-            token = active_auth.extract_token(
-                request.headers.get("authorization"),
-                request.cookies.get(SESSION_COOKIE_NAME),
+            identity_user: str | None = None
+            identity_role: str | None = None
+
+            api_key_info = active_auth.verify_api_key(
+                request.headers.get(API_KEY_HEADER_NAME)
             )
-            claims = active_auth.verify_token(token) if token else None
-            if claims is None:
+            if api_key_info is not None:
+                identity_user = api_key_info["username"]
+                identity_role = api_key_info["role"]
+            else:
+                token = active_auth.extract_token(
+                    request.headers.get("authorization"),
+                    request.cookies.get(SESSION_COOKIE_NAME),
+                )
+                claims = active_auth.verify_token(token) if token else None
+                if claims is not None:
+                    identity_user = str(claims.get("sub") or "")
+                    identity_role = str(claims.get("role") or "viewer")
+
+            if not identity_user or not identity_role:
                 try:
                     audit_logger, _, _ = _get_services()
                     audit_logger.log_event(
@@ -463,7 +483,36 @@ def create_app(
                     },
                     headers={**SECURITY_HEADERS, "WWW-Authenticate": "Bearer"},
                 )
-            request.state.auth_user = claims.get("sub")
+
+            if not is_role_authorized(identity_role, request.method, req_path):
+                try:
+                    audit_logger, _, _ = _get_services()
+                    audit_logger.log_event(
+                        agent_name="web_auth",
+                        action="rbac_check",
+                        target=req_path,
+                        status="AUTH_FORBIDDEN",
+                        details={
+                            "username": identity_user,
+                            "role": identity_role,
+                            "method": request.method,
+                            "client_ip": client_ip,
+                        },
+                    )
+                except Exception:
+                    pass
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": (
+                            f"Bu işlem için yetkiniz bulunmuyor (rol: '{identity_role}')."
+                        )
+                    },
+                    headers=SECURITY_HEADERS,
+                )
+
+            request.state.auth_user = identity_user
+            request.state.auth_role = identity_role
 
         # 5. Execute downstream route with safe error boundary & mandatory security headers
         try:
@@ -545,6 +594,16 @@ def create_app(
                 "username": None,
             }
 
+        api_key_info = active_auth.verify_api_key(
+            request.headers.get(API_KEY_HEADER_NAME)
+        )
+        if api_key_info is not None:
+            return {
+                "auth_enabled": True,
+                "authenticated": True,
+                "username": api_key_info["username"],
+            }
+
         token = active_auth.extract_token(
             request.headers.get("authorization"),
             request.cookies.get(SESSION_COOKIE_NAME),
@@ -569,10 +628,12 @@ def create_app(
                     "auth_enabled": False,
                     "authenticated": True,
                     "username": payload.username.strip(),
+                    "role": "admin",
                 },
             )
 
-        if not active_auth.authenticate(payload.username, payload.password):
+        user_info = active_auth.authenticate_user(payload.username, payload.password)
+        if user_info is None:
             audit_logger.log_event(
                 agent_name="web_auth",
                 action="login",
@@ -585,13 +646,13 @@ def create_app(
                 detail="Geçersiz kullanıcı adı veya parola.",
             )
 
-        token = active_auth.create_token(active_auth.username)
+        token = active_auth.create_token(user_info["username"], role=user_info["role"])
         audit_logger.log_event(
             agent_name="web_auth",
             action="login",
             target=client_ip,
             status="COMPLETED",
-            details={"username": active_auth.username},
+            details={"username": user_info["username"], "role": user_info["role"]},
         )
         response = JSONResponse(
             status_code=200,
@@ -599,7 +660,8 @@ def create_app(
                 "status": "SUCCESS",
                 "auth_enabled": True,
                 "authenticated": True,
-                "username": active_auth.username,
+                "username": user_info["username"],
+                "role": user_info["role"],
                 "access_token": token,
                 "token_type": "bearer",
                 "expires_in": active_auth.token_ttl_seconds,
@@ -817,6 +879,38 @@ def create_app(
     def list_reports() -> dict[str, Any]:
         reports = _list_report_files(reports_path)
         return {"count": len(reports), "reports": reports}
+
+    @application.get("/api/reports/diff")
+    def diff_reports(
+        base: str = Query(..., min_length=1, description="Önceki (baz) rapor dosya adı"),
+        target: str = Query(..., min_length=1, description="Yeni (hedef) rapor dosya adı"),
+    ) -> dict[str, Any]:
+        base_file = _safe_resolve_report(reports_path, base)
+        target_file = _safe_resolve_report(reports_path, target)
+        allowed_ext = {".md", ".json"}
+        if base_file.suffix.lower() not in allowed_ext or target_file.suffix.lower() not in allowed_ext:
+            raise HTTPException(
+                status_code=400,
+                detail="Rapor karşılaştırma yalnızca .md ve .json raporları için desteklenir.",
+            )
+
+        audit_logger, _, _ = _get_services()
+        engine = ReportDiffEngine(security_guard=SecurityGuard())
+        diff_result = engine.compare_files(base_file, target_file)
+
+        audit_logger.log_event(
+            agent_name="web_dashboard",
+            action="report_diff",
+            target=f"{base_file.name} -> {target_file.name}",
+            status="COMPLETED",
+            details={
+                "fixed_count": diff_result["summary"]["fixed_count"],
+                "new_count": diff_result["summary"]["new_count"],
+                "persistent_count": diff_result["summary"]["persistent_count"],
+                "trend_status": diff_result["risk_delta"]["status"],
+            },
+        )
+        return diff_result
 
     @application.post("/api/reports/import")
     def import_security_report(request: ReportImportRequest) -> dict[str, Any]:

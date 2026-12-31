@@ -1,7 +1,15 @@
 """Core modules for scope enforcement, audit logging, memory, chat history, seeder, and LLM."""
 
 from src.core.audit import AuditEvent, AuditLogger
-from src.core.auth import AuthManager, SESSION_COOKIE_NAME, hash_password, verify_password
+from src.core.auth import (
+    API_KEY_HEADER_NAME,
+    AuthManager,
+    SESSION_COOKIE_NAME,
+    VALID_ROLES,
+    hash_password,
+    is_role_authorized,
+    verify_password,
+)
 from src.core.chat_history import ChatHistoryStore, ChatMessage
 from src.core.kb_seeder import (
     METHODOLOGY_ENTRIES,
@@ -19,6 +27,7 @@ from src.core.security_guard import (
 )
 
 __all__ = [
+    "API_KEY_HEADER_NAME",
     "AuditEvent",
     "AuditLogger",
     "AuthManager",
@@ -34,7 +43,9 @@ __all__ = [
     "ScopeViolationError",
     "SecurityGuard",
     "SecurityGuardError",
+    "VALID_ROLES",
     "hash_password",
+    "is_role_authorized",
     "seed_knowledge_base",
     "verify_password",
 ]

@@ -32,6 +32,7 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisin
 ### 5. Kurumsal PDF & SARIF 2.1.0 Rapor Üreticileri (`src/reporting/`)
 - **Kurumsal PDF (`pdf_exporter.py`):** Saf Python (`fpdf2`) tabanlı PDF motoru, sistem TrueType fontlarını (Windows Arial/Segoe UI, Linux DejaVuSans; Türkçe karakter desteği: `ğ, ü, ş, ı, İ, ö, ç`) kullanarak kapak başlığı, tarih/hedef özeti, High/Medium/Low risk dağılım kartları ve bulgu tabloları üretir.
 - **SARIF 2.1.0 (`sarif_exporter.py`):** Doğrulanmış SAST, SCA, Config, Cloud ve Nmap/ZAP bulgularını resmi **SARIF 2.1.0** (`application/sarif+json`) şemasına (`$schema`, `version: "2.1.0"`, `runs[].tool.driver.rules`, `results[].level [error|warning|note]`, `locations`) dönüştürür. Tüm alanlar dışa aktarımdan önce `SecurityGuard.redact_secrets()` filtresinden geçirilir; GitHub Code Scanning ve SIEM araçlarıyla doğrudan uyumludur.
+- **Rapor Karşılaştırma / Trend Analizi (`diff_engine.py`):** İki `.md` veya `.json` raporu parmak iziyle (kural ID + dosya/hedef + satır/bileşen) karşılaştırarak **Kapatılan (`fixed`)**, **Yeni (`new`)** ve **Devam Eden (`persistent`)** bulguları ile `risk_delta` (`improved` / `regressed` / `unchanged`) özetini çıkarır (`GET /api/reports/diff?base=...&target=...` ve Web Panel **Raporlar** sekmesi).
 
 ### 6. GitHub Actions CI/CD Güvenlik Hattı (`.github/workflows/ci.yml`)
 - `main` dalına yapılan `push` ve `pull_request` işlemlerinde en az yetki ilkesiyle (`permissions: { contents: read }`) otomatik olarak çalışır:
@@ -51,7 +52,7 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisin
 | **XXE & Boyut Koruması** | XML ayrıştırıcı `<!DOCTYPE`, `<!ENTITY` ve `SYSTEM`/`PUBLIC` varlık tanımlarını reddeder; yükleme ve HTTP istek gövdesi boyut sınırlarını (10 MB / 12 MB) uygular. |
 | **Path Traversal Koruması** | `/api/reports/{filename}`, `/download` ve `/pdf` uç noktaları `_safe_resolve_report()` ile yalnızca `reports/` dizini içindeki geçerli dosyalara erişime izin verir. |
 | **Web Paneli Öz-Güvenlik Sertleştirmesi** | Sunucu yalnızca `127.0.0.1` üzerinde dinler. Host Header doğrulaması (DNS Rebinding koruması, sahte Host -> `403`), zorunlu güvenlik başlıkları (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`) ve stack trace / yerel yol sızdırmayan hata yönetimi uygulanır. |
-| **Kimlik Doğrulama (`AUTH_ENABLED`)** | Opsiyonel PBKDF2-HMAC-SHA256 parola doğrulaması (`hmac.compare_digest`), imzalı süreli HS256 oturum token'ı (`HttpOnly; SameSite=Strict` cookie veya `Authorization: Bearer`) ve yetkisiz isteklerde `401` + `AuditLogger` (`AUTH_FAILED`) kaydı. |
+| **Kimlik Doğrulama, RBAC & `X-API-Key` (`AUTH_ENABLED`)** | Opsiyonel PBKDF2-HMAC-SHA256 parola doğrulaması (`hmac.compare_digest`), süreli HS256 token (`HttpOnly; SameSite=Strict` cookie veya `Bearer`), CI/CD için `X-API-Key` (`AUTH_API_KEYS`) ve 3 kademeli RBAC (`viewer` / `analyst` / `admin`; yetkisiz erişimde `403` + `AUTH_FORBIDDEN`, kimliksiz erişimde `401` + `AUTH_FAILED`). |
 | **Hız Sınırı (`RATE_LIMIT_ENABLED`)** | IP bazlı bellek içi kayan pencere (sliding window) hız sınırı: genel API için dakikada 120, ağır uç noktalar (`/api/run`, `/api/analyze`, `/api/reports/import`, `/api/auth/login`, `/api/chat`) için dakikada 20 istek; aşımda `429 Too Many Requests` + `Retry-After`. |
 
 ---
@@ -77,9 +78,13 @@ Copy-Item .env.example .env
 # ve isteğe bağlı AUTH_* / RATE_LIMIT_* ayarlarını düzenleyin.
 ```
 
-#### Opsiyonel Kimlik Doğrulama ve Hız Sınırı Ayarları (`.env`)
-- `AUTH_ENABLED=true` yapıldığında `/api/auth/login`, `/api/auth/status` ve `/api/auth/logout` dışındaki tüm `/api/*` uç noktaları oturum token'ı ister ve panel açılışında koyu temalı giriş ekranı gösterilir.
-- `AUTH_PASSWORD` yerine önceden üretilmiş PBKDF2 hash (`AUTH_PASSWORD_HASH`) ve özel imza anahtarı (`AUTH_SECRET_KEY`) tanımlanabilir.
+#### Opsiyonel Kimlik Doğrulama, RBAC, API Anahtarı ve Hız Sınırı Ayarları (`.env`)
+- `AUTH_ENABLED=true` yapıldığında `/api/health`, `/api/auth/login`, `/api/auth/status` ve `/api/auth/logout` dışındaki tüm `/api/*` uç noktaları kimlik doğrulaması ve rol yetkisi kontrolünden geçer.
+- **RBAC Yetki Matrisi (`AUTH_USERS_JSON` veya `AUTH_API_KEYS`):**
+  - `viewer`: Salt okunur erişim (`GET /api/reports*`, `/api/reports/diff`, `/api/memory*`, `/api/audit*`, `/api/status`, `/api/health`).
+  - `analyst`: `viewer` yetkileri + analiz başlatma (`POST /api/run`), rapor yükleme (`POST /api/reports/import`) ve uzman sohbet (`POST /api/chat`).
+  - `admin`: Tüm yetkiler (bilgi tabanı besleme `POST /api/memory/seed` dahil).
+- **CI/CD için `X-API-Key`:** `AUTH_API_KEYS=viewer:anahtar1,analyst:anahtar2` tanımlanarak otomasyon/CI script'leri sabit zamanlı doğrulamayla `X-API-Key` başlığı üzerinden API'ye erişebilir.
 - `RATE_LIMIT_ENABLED`, `RATE_LIMIT_GENERAL_PER_MIN` (varsayılan: `120`) ve `RATE_LIMIT_HEAVY_PER_MIN` (varsayılan: `20`) ile hız sınırı ortam bazlı ayarlanabilir.
 
 ---

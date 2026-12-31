@@ -8,6 +8,7 @@ from typing import Any
 from src.agents.analysis_agent import DefensiveAnalysisAgent
 from src.agents.base import AgentResult, BaseAgent
 from src.agents.code_agent import SourceCodeAnalysisAgent
+from src.agents.forensics_agent import DigitalForensicsAgent
 from src.agents.reporting_agent import ReportingAgent
 from src.agents.verification_agent import VerificationAgent
 from src.core.audit import AuditLogger
@@ -17,6 +18,7 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.report_parser import PassiveReportParser
 
 
@@ -52,6 +54,8 @@ class OrchestratorAgent(BaseAgent):
             tool_registry.register(ConfigHardeningAuditor(audit_logger=self.audit_logger))
         if "cloud_container_auditor" not in registered:
             tool_registry.register(CloudContainerAuditor(audit_logger=self.audit_logger))
+        if "forensics_artifact_analyzer" not in registered:
+            tool_registry.register(ForensicsArtifactAnalyzer(audit_logger=self.audit_logger))
         self.tool_registry = tool_registry
 
         self.specialists: list[BaseAgent] = (
@@ -64,6 +68,11 @@ class OrchestratorAgent(BaseAgent):
                     audit_logger=self.audit_logger,
                 ),
                 DefensiveAnalysisAgent(
+                    tool_registry=self.tool_registry,
+                    llm_client=self.llm_client,
+                    audit_logger=self.audit_logger,
+                ),
+                DigitalForensicsAgent(
                     tool_registry=self.tool_registry,
                     llm_client=self.llm_client,
                     audit_logger=self.audit_logger,
@@ -96,6 +105,7 @@ class OrchestratorAgent(BaseAgent):
         report_path = context.get("report_path")
         config_path = context.get("config_path")
         cloud_path = context.get("cloud_path")
+        forensics_path = context.get("forensics_path")
         task_text = str(context.get("task") or "").lower()
         target = context.get("target")
 
@@ -131,6 +141,15 @@ class OrchestratorAgent(BaseAgent):
             ):
                 needs_defensive_analysis = True
 
+        needs_forensics = bool(forensics_path)
+        if not needs_forensics and target:
+            target_path = Path(str(target))
+            if target_path.is_file() and any(
+                keyword in task_text
+                for keyword in ("forensics", "adli", "ioc", "entropy", "entropi", "artifact")
+            ):
+                needs_forensics = True
+
         selected: list[BaseAgent] = []
         for agent in self.specialists:
             if isinstance(agent, SourceCodeAnalysisAgent):
@@ -138,6 +157,9 @@ class OrchestratorAgent(BaseAgent):
                     selected.append(agent)
             elif isinstance(agent, DefensiveAnalysisAgent):
                 if needs_defensive_analysis:
+                    selected.append(agent)
+            elif isinstance(agent, DigitalForensicsAgent):
+                if needs_forensics:
                     selected.append(agent)
             else:
                 should_run = getattr(agent, "should_run", None)
@@ -156,6 +178,7 @@ class OrchestratorAgent(BaseAgent):
             or working_context.get("report_path")
             or working_context.get("config_path")
             or working_context.get("cloud_path")
+            or working_context.get("forensics_path")
             or working_context.get("target")
             or "unknown"
         )

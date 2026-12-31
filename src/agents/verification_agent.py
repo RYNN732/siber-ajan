@@ -129,9 +129,9 @@ class VerificationAgent(BaseAgent):
                 ),
             }
 
-        # 3. Commented-out line check (skip for aggregated log findings)
+        # 3. Commented-out line check (skip for aggregated log and binary forensics findings)
         if (
-            not rule_id.startswith("LOG-")
+            not rule_id.startswith(("LOG-", "FORENSICS-"))
             and source_line is not None
             and _COMMENT_LINE_RE.match(source_line)
         ):
@@ -223,6 +223,7 @@ class VerificationAgent(BaseAgent):
             context.get("scan_path")
             or context.get("config_path")
             or context.get("cloud_path")
+            or context.get("forensics_path")
             or context.get("report_path")
         )
         target = str(scan_path or context.get("target") or "unknown")

@@ -26,6 +26,7 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.report_parser import PassiveReportParser
 
 AGENT_NAME = "siber_ajan_cli"
@@ -74,7 +75,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-10 Multi-Agent, Defensive, Cloud, Memory & Web)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-11 Multi-Agent, Defensive, Cloud, Forensics, Memory & Web)"
     )
     parser.add_argument(
         "--target",
@@ -109,6 +110,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="audit_cloud",
         help="Local file or directory to audit for cloud & container security (IAM, Docker Compose, Kubernetes).",
+    )
+    parser.add_argument(
+        "--forensics",
+        default=None,
+        dest="forensics",
+        help="Local file path for read-only digital forensics, entropy check, and IOC extraction.",
     )
     parser.add_argument(
         "--multi-agent",
@@ -227,6 +234,7 @@ def _build_tool_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(PassiveReportParser(audit_logger=audit_logger))
     registry.register(ConfigHardeningAuditor(audit_logger=audit_logger))
     registry.register(CloudContainerAuditor(audit_logger=audit_logger))
+    registry.register(ForensicsArtifactAnalyzer(audit_logger=audit_logger))
     return registry
 
 
@@ -236,12 +244,16 @@ def _run_multi_agent_mode(
     parser: argparse.ArgumentParser,
 ) -> int:
     has_local_input = bool(
-        args.scan_code or args.analyze_report or args.audit_config or args.audit_cloud
+        args.scan_code
+        or args.analyze_report
+        or args.audit_config
+        or args.audit_cloud
+        or args.forensics
     )
     if not has_local_input and not (args.target and args.task):
         parser.error(
             "With --multi-agent, provide --scan-code, --analyze-report, --audit-config, "
-            "--audit-cloud, or both --target and --task."
+            "--audit-cloud, --forensics, or both --target and --task."
         )
 
     validated_target: str | None = None
@@ -280,6 +292,8 @@ def _run_multi_agent_mode(
         default_task_parts.append(f"configuration hardening audit ({args.audit_config})")
     if args.audit_cloud:
         default_task_parts.append(f"cloud & container security audit ({args.audit_cloud})")
+    if args.forensics:
+        default_task_parts.append(f"digital forensics & IOC inspection ({args.forensics})")
     default_task = (
         "Multi-agent " + " & ".join(default_task_parts)
         if default_task_parts
@@ -291,12 +305,14 @@ def _run_multi_agent_mode(
         "report_path": args.analyze_report,
         "config_path": args.audit_config,
         "cloud_path": args.audit_cloud,
+        "forensics_path": args.forensics,
         "target": (
             validated_target
             or args.scan_code
             or args.analyze_report
             or args.audit_config
             or args.audit_cloud
+            or args.forensics
         ),
         "task": args.task or default_task,
         "output_dir": args.output_dir,
@@ -543,10 +559,22 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             task_label="Cloud & Container Security Audit",
         )
 
+    if args.forensics:
+        return _run_tool_and_report_mode(
+            args,
+            audit_logger,
+            tool_name="forensics_artifact_analyzer",
+            target_path=args.forensics,
+            action_name="forensics_report",
+            report_prefix="forensics",
+            report_title="Dijital Adli Analiz ve IOC Raporu",
+            task_label="Digital Forensics & IOC Inspection",
+        )
+
     if not args.target or not args.task:
         parser.error(
             "Provide --web, --scan-code, --analyze-report, --audit-config, --audit-cloud, "
-            "--memory-search, or both --target and --task."
+            "--forensics, --memory-search, or both --target and --task."
         )
 
     scope_guard = ScopeGuard.from_env()

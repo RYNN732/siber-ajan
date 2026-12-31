@@ -21,6 +21,7 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.report_parser import PassiveReportParser
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -30,7 +31,7 @@ INDEX_HTML_PATH = STATIC_DIR / "index.html"
 class RunAnalysisRequest(BaseModel):
     """Request payload for triggering a local defensive analysis run."""
 
-    mode: Literal["scan-code", "audit-config", "analyze-report", "audit-cloud"]
+    mode: Literal["scan-code", "audit-config", "analyze-report", "audit-cloud", "forensics"]
     path: str = Field(..., min_length=1, description="Local file or directory path to analyze.")
     multi_agent: bool = True
     task: Optional[str] = None
@@ -43,6 +44,7 @@ def _build_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(ConfigHardeningAuditor(audit_logger=audit_logger))
     registry.register(PassiveReportParser(audit_logger=audit_logger))
     registry.register(CloudContainerAuditor(audit_logger=audit_logger))
+    registry.register(ForensicsArtifactAnalyzer(audit_logger=audit_logger))
     return registry
 
 
@@ -195,18 +197,21 @@ def create_app(
             "audit-config": "config_path",
             "analyze-report": "report_path",
             "audit-cloud": "cloud_path",
+            "forensics": "forensics_path",
         }
         mode_to_tool = {
             "scan-code": "code_security_scanner",
             "audit-config": "config_hardening_auditor",
             "analyze-report": "passive_report_parser",
             "audit-cloud": "cloud_container_auditor",
+            "forensics": "forensics_artifact_analyzer",
         }
         mode_labels = {
             "scan-code": "Kaynak Kodu Güvenlik Taraması",
             "audit-config": "Yapılandırma Sertleştirme Denetimi",
             "analyze-report": "Pasif Güvenlik Raporu / Log Analizi",
             "audit-cloud": "Bulut ve Container Güvenliği Denetimi",
+            "forensics": "Dijital Adli Analiz & IOC Çıkarımı",
         }
 
         task_text = request.task or f"{mode_labels[request.mode]} ({target_path_str})"

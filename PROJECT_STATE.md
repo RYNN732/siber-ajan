@@ -10,6 +10,7 @@
 - **Aşama 8 (Yerel Yönetim Paneli / Dashboard):** Tamamlandı ve doğrulandı (FastAPI + `127.0.0.1` yerel arayüz, path traversal korumalı rapor görüntüleme, `--web`).
 - **Aşama 9 (Katmanlı Model Yönlendirme ve Token Takibi):** Tamamlandı ve doğrulandı (`FAST_MODEL`/`STRONG_MODEL`, `tier="fast"|"strong"`, `last_usage`, SQLite token loglama, `/api/status` model & token göstergesi).
 - **Aşama 10 (Bulut ve Container Güvenliği Denetim Modülü):** Tamamlandı ve doğrulandı (`CloudContainerAuditor` — AWS IAM JSON, Docker Compose, Kubernetes YAML; `--audit-cloud` ve Web `audit-cloud` modu).
+- **Aşama 11 (Dijital Adli Analiz & IOC Çıkarımı):** Tamamlandı ve doğrulandı (`ForensicsArtifactAnalyzer` — MD5/SHA-1/SHA-256, magic bytes uyuşmazlığı, Shannon entropi, IOC çıkarımı; `DigitalForensicsAgent`, `--forensics` ve Web `forensics` modu).
 
 ## Klasör Yapısı
 
@@ -20,7 +21,7 @@ siber-ajan/
 ├── requirements.txt             # Python 3.11 bağımlılıkları (openai, pydantic, dotenv, pytest, fastapi, uvicorn, httpx, PyYAML)
 ├── src/
 │   ├── __init__.py
-│   ├── main.py                  # CLI (--target/--task, --scan-code, --analyze-report, --audit-config, --audit-cloud, --multi-agent, --memory-search, --web)
+│   ├── main.py                  # CLI (--target/--task, --scan-code, --analyze-report, --audit-config, --audit-cloud, --forensics, --multi-agent, --memory-search, --web)
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── audit.py             # SQLite tabanlı UTC AuditLogger + get_total_tokens_logged() (logs/audit.db)
@@ -33,18 +34,20 @@ siber-ajan/
 │   │   ├── code_scanner.py      # Statik kaynak kodu güvenliği tarayıcısı (SAST)
 │   │   ├── report_parser.py     # Pasif SARIF / JSON / log ayrıştırıcı (PassiveReportParser)
 │   │   ├── config_auditor.py    # Salt okunur yapılandırma sertleştirme denetçisi (ConfigHardeningAuditor)
-│   │   └── cloud_auditor.py     # Salt okunur Bulut & Container denetçisi (AWS IAM / Compose / K8s)
+│   │   ├── cloud_auditor.py     # Salt okunur Bulut & Container denetçisi (AWS IAM / Compose / K8s)
+│   │   └── forensics_analyzer.py# Salt okunur Dijital Adli Analiz & IOC çıkarıcı (ForensicsArtifactAnalyzer)
 │   ├── agents/
 │   │   ├── __init__.py
 │   │   ├── base.py              # AgentResult, BaseAgent (ABC)
 │   │   ├── code_agent.py        # SourceCodeAnalysisAgent (SAST uzman ajanı)
 │   │   ├── analysis_agent.py    # DefensiveAnalysisAgent (pasif rapor, yapılandırma ve bulut/container uzman ajanı)
+│   │   ├── forensics_agent.py   # DigitalForensicsAgent (adli dosya inceleme & IOC uzman ajanı)
 │   │   ├── verification_agent.py# VerificationAgent (tier="fast", yanlış pozitif eleme & KnowledgeBase kaydı)
 │   │   ├── reporting_agent.py   # ReportingAgent (tier="strong", Türkçe Markdown rapor + Geçmiş Bulgularla Karşılaştırma)
 │   │   └── orchestrator.py      # OrchestratorAgent (hafıza sorgusu + uzman seçimi + toplam token özeti)
 │   └── web/
 │       ├── __init__.py
-│       ├── app.py               # Yalnızca 127.0.0.1 yerel FastAPI uygulaması (scan-code, audit-config, analyze-report, audit-cloud)
+│       ├── app.py               # Yalnızca 127.0.0.1 yerel FastAPI uygulaması (5 araç, scan-code/audit-config/analyze-report/audit-cloud/forensics)
 │       └── static/
 │           └── index.html       # Koyu tema (dark mode) tek sayfa Türkçe yönetim paneli
 ├── tests/
@@ -55,7 +58,8 @@ siber-ajan/
 │   ├── test_memory.py           # KnowledgeBase FTS5/deduplication, geçmiş karşılaştırma ve --memory-search testleri
 │   ├── test_web.py              # FastAPI TestClient, path traversal engeli ve --web localhost testi
 │   ├── test_routing.py          # Katmanlı model yönlendirme, token kullanımı/loglama ve /api/status testleri
-│   └── test_cloud.py            # CloudContainerAuditor (IAM/Compose/K8s), Orchestrator, CLI --audit-cloud ve Web testleri
+│   ├── test_cloud.py            # CloudContainerAuditor (IAM/Compose/K8s), Orchestrator, CLI --audit-cloud ve Web testleri
+│   └── test_forensics.py        # ForensicsArtifactAnalyzer (hash/magic/entropi/IOC), DigitalForensicsAgent, CLI --forensics ve Web testleri
 ├── logs/                        # Çalışma zamanı SQLite veritabanları (audit.db, memory.db)
 └── reports/                     # Üretilen Markdown/JSON güvenlik raporları
 ```
@@ -78,10 +82,13 @@ siber-ajan/
 # 5) Bulut ve Container güvenliği denetimi — AWS IAM / Docker Compose / K8s (Aşama 10)
 .\.venv\Scripts\python.exe src\main.py --audit-cloud path\to\infra --multi-agent
 
-# 6) Yerel bilgi tabanında geçmiş doğrulanmış bulgu/çözüm arama (Aşama 7)
-.\.venv\Scripts\python.exe src\main.py --memory-search "CLOUD-K8S"
+# 6) Dijital adli dosya incelemesi ve IOC çıkarımı — salt okunur (Aşama 11)
+.\.venv\Scripts\python.exe src\main.py --forensics path\to\artifact.bin --multi-agent
 
-# 7) Yerel Yönetim Panelini başlatma (yalnızca 127.0.0.1 üzerinde, Aşama 8-10)
+# 7) Yerel bilgi tabanında geçmiş doğrulanmış bulgu/çözüm arama (Aşama 7)
+.\.venv\Scripts\python.exe src\main.py --memory-search "FORENSICS-EXT-MISMATCH"
+
+# 8) Yerel Yönetim Panelini başlatma (yalnızca 127.0.0.1 üzerinde, Aşama 8-11)
 .\.venv\Scripts\python.exe src\main.py --web --port 8000
 ```
 
@@ -90,12 +97,12 @@ siber-ajan/
 1. **ScopeGuard Zorunluluğu:** Tüm hedef tabanlı işlemler `ALLOWED_TARGETS` listesine göre doğrulanır; `127.0.0.1`, `::1` ve `localhost` açıkça izin verilmedikçe reddedilir.
 2. **AuditLogger İzlenebilirliği:** Her kapsam kontrolü, araç taraması, LLM çağrısı (model + token kullanımı), hafıza sorgusu, panel başlatma ve çoklu ajan aşaması UTC ISO-8601 zaman damgasıyla `logs/audit.db` veritabanına kaydedilir.
 3. **Katmanlı OmniRoute Yönlendirmesi:** `VerificationAgent` hızlı doğrulama için `tier="fast"` (`FAST_MODEL`), `ReportingAgent` derin teknik raporlama için `tier="strong"` (`STRONG_MODEL`) kullanır; her ikisi de tanımsızsa `DEFAULT_MODEL` değerine düşer ve tüm token kullanımı `AuditLogger` + panel üzerinden izlenir.
-4. **Modüler Araç Sözleşmesi:** Tüm güvenlik denetim araçları (`CodeSecurityScanner`, `PassiveReportParser`, `ConfigHardeningAuditor`, `CloudContainerAuditor`) `BaseTool` arayüzünü uygular, salt okunur çalışır, standart `ToolResult` döner ve `ToolRegistry` üzerinden yönetilir.
-5. **Kontrollü Hafıza ve Çoklu Ajan Akışı:** `OrchestratorAgent` başlangıçta `KnowledgeBase.get_target_history` ile geçmiş bağlamı (`historical_context`) yükler; `VerificationAgent` sadece doğrulanmış bulguları `trust_score=0.9` ile bilgi tabanına kaydeder; `ReportingAgent` geçmiş bulgular varsa **"Geçmiş Bulgularla Karşılaştırma"** bölümünü ekler.
+4. **Modüler Araç Sözleşmesi:** Tüm güvenlik denetim araçları (`CodeSecurityScanner`, `PassiveReportParser`, `ConfigHardeningAuditor`, `CloudContainerAuditor`, `ForensicsArtifactAnalyzer`) `BaseTool` arayüzünü uygular, salt okunur çalışır (incelenen dosyalar asla çalıştırılmaz), standart `ToolResult` döner ve `ToolRegistry` üzerinden yönetilir.
+5. **Kontrollü Hafıza ve Çoklu Ajan Akışı:** `OrchestratorAgent` başlangıçta `KnowledgeBase.get_target_history` ile geçmiş bağlamı (`historical_context`) yükler; yalnızca ilgili uzman ajanı (`SourceCodeAnalysisAgent`, `DefensiveAnalysisAgent`, `DigitalForensicsAgent`) çalıştırır; `VerificationAgent` sadece doğrulanmış bulguları `trust_score=0.9` ile bilgi tabanına kaydeder; `ReportingAgent` geçmiş bulgular varsa **"Geçmiş Bulgularla Karşılaştırma"** bölümünü ekler.
 6. **Yerel Panel Güvenliği:** Yönetim paneli yalnızca `127.0.0.1` arayüzünde dinler ve `/api/reports/{filename}` uç noktası sıkı path traversal koruması uygular.
 
 ## Sıradaki Adımlar
 
 - SARIF dışa aktarım desteği ve CI/CD entegrasyonu için eşik tabanlı (`--fail-on high`) çıkış kodu desteği.
 - Çevrimdışı bağımlılık/SBOM (lockfile) güvenlik inceleme aracı eklenmesi.
-- Terraform (`.tf`) / Helm chart savunma kuralları ve panel üzerinde taramalar arası görsel fark (delta) görünümü.
+- Panel üzerinde rapor indirme ve geçmiş taramalar arası görsel fark (delta) görünümü.

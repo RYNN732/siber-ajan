@@ -222,6 +222,7 @@ class VerificationAgent(BaseAgent):
         scan_path = (
             context.get("scan_path")
             or context.get("config_path")
+            or context.get("cloud_path")
             or context.get("report_path")
         )
         target = str(scan_path or context.get("target") or "unknown")

@@ -8,6 +8,7 @@ from src.agents.base import AgentResult, BaseAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
 from src.tools.base import ToolRegistry
+from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.report_parser import PassiveReportParser
 
@@ -33,6 +34,8 @@ class DefensiveAnalysisAgent(BaseAgent):
             registry.register(PassiveReportParser(audit_logger=self.audit_logger))
         if "config_hardening_auditor" not in registered_names:
             registry.register(ConfigHardeningAuditor(audit_logger=self.audit_logger))
+        if "cloud_container_auditor" not in registered_names:
+            registry.register(CloudContainerAuditor(audit_logger=self.audit_logger))
 
     @property
     def name(self) -> str:
@@ -45,32 +48,43 @@ class DefensiveAnalysisAgent(BaseAgent):
     def execute(self, context: dict[str, Any]) -> AgentResult:
         report_path = context.get("report_path")
         config_path = context.get("config_path")
-        task = str(context.get("task") or "Defensive passive report / configuration analysis")
+        cloud_path = context.get("cloud_path")
+        task = str(
+            context.get("task")
+            or "Defensive passive report / configuration / cloud-container analysis"
+        )
 
-        if not report_path and not config_path:
+        if not report_path and not config_path and not cloud_path:
             self.audit_logger.log_event(
                 agent_name=self.name,
                 action="execute",
                 target="none",
                 status="SKIPPED",
-                details={"reason": "Neither report_path nor config_path provided in context."},
+                details={
+                    "reason": "Neither report_path, config_path, nor cloud_path provided in context."
+                },
             )
             return AgentResult(
                 agent_name=self.name,
                 task=task,
                 status="SKIPPED",
-                summary="Analiz edilecek rapor veya yapılandırma yolu verilmediği için ajan atlandı.",
+                summary="Analiz edilecek rapor, yapılandırma veya bulut yolu verilmediği için ajan atlandı.",
                 findings=[],
-                metadata={"reason": "missing_report_or_config_path"},
+                metadata={"reason": "missing_defensive_target_path"},
             )
 
-        target_label = str(report_path or config_path)
+        target_label = str(report_path or config_path or cloud_path)
         self.audit_logger.log_event(
             agent_name=self.name,
             action="execute",
             target=target_label,
             status="STARTED",
-            details={"report_path": report_path, "config_path": config_path, "task": task},
+            details={
+                "report_path": report_path,
+                "config_path": config_path,
+                "cloud_path": cloud_path,
+                "task": task,
+            },
         )
 
         combined_findings: list[dict[str, Any]] = []
@@ -83,6 +97,8 @@ class DefensiveAnalysisAgent(BaseAgent):
             plan.append(("passive_report_parser", str(report_path)))
         if config_path:
             plan.append(("config_hardening_auditor", str(config_path)))
+        if cloud_path:
+            plan.append(("cloud_container_auditor", str(cloud_path)))
 
         for tool_name, path_arg in plan:
             try:
@@ -159,6 +175,7 @@ class DefensiveAnalysisAgent(BaseAgent):
             metadata={
                 "report_path": report_path,
                 "config_path": config_path,
+                "cloud_path": cloud_path,
                 "tools_executed": tools_executed,
                 "duration_ms": total_duration_ms,
                 "findings_count": len(combined_findings),

@@ -23,6 +23,7 @@ from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.scope import ScopeGuard, ScopeViolationError
 from src.tools.base import ToolRegistry
+from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.report_parser import PassiveReportParser
@@ -73,7 +74,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-8 Multi-Agent, Defensive, Memory & Web)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-10 Multi-Agent, Defensive, Cloud, Memory & Web)"
     )
     parser.add_argument(
         "--target",
@@ -102,6 +103,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="audit_config",
         help="Local configuration file or directory to audit for defensive hardening.",
+    )
+    parser.add_argument(
+        "--audit-cloud",
+        default=None,
+        dest="audit_cloud",
+        help="Local file or directory to audit for cloud & container security (IAM, Docker Compose, Kubernetes).",
     )
     parser.add_argument(
         "--multi-agent",
@@ -219,6 +226,7 @@ def _build_tool_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(CodeSecurityScanner(audit_logger=audit_logger))
     registry.register(PassiveReportParser(audit_logger=audit_logger))
     registry.register(ConfigHardeningAuditor(audit_logger=audit_logger))
+    registry.register(CloudContainerAuditor(audit_logger=audit_logger))
     return registry
 
 
@@ -227,11 +235,13 @@ def _run_multi_agent_mode(
     audit_logger: AuditLogger,
     parser: argparse.ArgumentParser,
 ) -> int:
-    has_local_input = bool(args.scan_code or args.analyze_report or args.audit_config)
+    has_local_input = bool(
+        args.scan_code or args.analyze_report or args.audit_config or args.audit_cloud
+    )
     if not has_local_input and not (args.target and args.task):
         parser.error(
             "With --multi-agent, provide --scan-code, --analyze-report, --audit-config, "
-            "or both --target and --task."
+            "--audit-cloud, or both --target and --task."
         )
 
     validated_target: str | None = None
@@ -268,6 +278,8 @@ def _run_multi_agent_mode(
         default_task_parts.append(f"passive security report/log analysis ({args.analyze_report})")
     if args.audit_config:
         default_task_parts.append(f"configuration hardening audit ({args.audit_config})")
+    if args.audit_cloud:
+        default_task_parts.append(f"cloud & container security audit ({args.audit_cloud})")
     default_task = (
         "Multi-agent " + " & ".join(default_task_parts)
         if default_task_parts
@@ -278,7 +290,14 @@ def _run_multi_agent_mode(
         "scan_path": args.scan_code,
         "report_path": args.analyze_report,
         "config_path": args.audit_config,
-        "target": validated_target or args.scan_code or args.analyze_report or args.audit_config,
+        "cloud_path": args.audit_cloud,
+        "target": (
+            validated_target
+            or args.scan_code
+            or args.analyze_report
+            or args.audit_config
+            or args.audit_cloud
+        ),
         "task": args.task or default_task,
         "output_dir": args.output_dir,
         "model": args.model,
@@ -512,10 +531,22 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
             task_label="Configuration Hardening Audit",
         )
 
+    if args.audit_cloud:
+        return _run_tool_and_report_mode(
+            args,
+            audit_logger,
+            tool_name="cloud_container_auditor",
+            target_path=args.audit_cloud,
+            action_name="cloud_container_report",
+            report_prefix="cloud_audit",
+            report_title="Bulut ve Container Güvenliği Denetim Raporu",
+            task_label="Cloud & Container Security Audit",
+        )
+
     if not args.target or not args.task:
         parser.error(
-            "Provide --web, --scan-code, --analyze-report, --audit-config, --memory-search, "
-            "or both --target and --task."
+            "Provide --web, --scan-code, --analyze-report, --audit-config, --audit-cloud, "
+            "--memory-search, or both --target and --task."
         )
 
     scope_guard = ScopeGuard.from_env()

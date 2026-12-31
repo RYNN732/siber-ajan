@@ -14,6 +14,7 @@ from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.tools.base import ToolRegistry
+from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.report_parser import PassiveReportParser
@@ -49,6 +50,8 @@ class OrchestratorAgent(BaseAgent):
             tool_registry.register(PassiveReportParser(audit_logger=self.audit_logger))
         if "config_hardening_auditor" not in registered:
             tool_registry.register(ConfigHardeningAuditor(audit_logger=self.audit_logger))
+        if "cloud_container_auditor" not in registered:
+            tool_registry.register(CloudContainerAuditor(audit_logger=self.audit_logger))
         self.tool_registry = tool_registry
 
         self.specialists: list[BaseAgent] = (
@@ -92,6 +95,7 @@ class OrchestratorAgent(BaseAgent):
         scan_path = context.get("scan_path")
         report_path = context.get("report_path")
         config_path = context.get("config_path")
+        cloud_path = context.get("cloud_path")
         task_text = str(context.get("task") or "").lower()
         target = context.get("target")
 
@@ -103,12 +107,27 @@ class OrchestratorAgent(BaseAgent):
             ):
                 needs_code_scan = True
 
-        needs_defensive_analysis = bool(report_path or config_path)
+        needs_defensive_analysis = bool(report_path or config_path or cloud_path)
         if not needs_defensive_analysis and target:
             target_path = Path(str(target))
             if target_path.exists() and any(
                 keyword in task_text
-                for keyword in ("sarif", "log", "report", "rapor", "config", "hardening", "yapılandırma")
+                for keyword in (
+                    "sarif",
+                    "log",
+                    "report",
+                    "rapor",
+                    "config",
+                    "hardening",
+                    "yapılandırma",
+                    "cloud",
+                    "bulut",
+                    "iam",
+                    "compose",
+                    "kubernetes",
+                    "k8s",
+                    "container",
+                )
             ):
                 needs_defensive_analysis = True
 
@@ -136,6 +155,7 @@ class OrchestratorAgent(BaseAgent):
             working_context.get("scan_path")
             or working_context.get("report_path")
             or working_context.get("config_path")
+            or working_context.get("cloud_path")
             or working_context.get("target")
             or "unknown"
         )

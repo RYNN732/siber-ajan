@@ -18,6 +18,7 @@ from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.tools.base import ToolRegistry
+from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
 from src.tools.report_parser import PassiveReportParser
@@ -29,7 +30,7 @@ INDEX_HTML_PATH = STATIC_DIR / "index.html"
 class RunAnalysisRequest(BaseModel):
     """Request payload for triggering a local defensive analysis run."""
 
-    mode: Literal["scan-code", "audit-config", "analyze-report"]
+    mode: Literal["scan-code", "audit-config", "analyze-report", "audit-cloud"]
     path: str = Field(..., min_length=1, description="Local file or directory path to analyze.")
     multi_agent: bool = True
     task: Optional[str] = None
@@ -41,6 +42,7 @@ def _build_registry(audit_logger: AuditLogger) -> ToolRegistry:
     registry.register(CodeSecurityScanner(audit_logger=audit_logger))
     registry.register(ConfigHardeningAuditor(audit_logger=audit_logger))
     registry.register(PassiveReportParser(audit_logger=audit_logger))
+    registry.register(CloudContainerAuditor(audit_logger=audit_logger))
     return registry
 
 
@@ -192,16 +194,19 @@ def create_app(
             "scan-code": "scan_path",
             "audit-config": "config_path",
             "analyze-report": "report_path",
+            "audit-cloud": "cloud_path",
         }
         mode_to_tool = {
             "scan-code": "code_security_scanner",
             "audit-config": "config_hardening_auditor",
             "analyze-report": "passive_report_parser",
+            "audit-cloud": "cloud_container_auditor",
         }
         mode_labels = {
             "scan-code": "Kaynak Kodu Güvenlik Taraması",
             "audit-config": "Yapılandırma Sertleştirme Denetimi",
             "analyze-report": "Pasif Güvenlik Raporu / Log Analizi",
+            "audit-cloud": "Bulut ve Container Güvenliği Denetimi",
         }
 
         task_text = request.task or f"{mode_labels[request.mode]} ({target_path_str})"

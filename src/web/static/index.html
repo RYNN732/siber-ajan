@@ -192,7 +192,8 @@
 
     input[type="text"],
     input[type="number"],
-    select {
+    select,
+    textarea {
       width: 100%;
       background: var(--bg-input);
       border: 1px solid var(--border);
@@ -201,11 +202,54 @@
       padding: 10px 12px;
       font-size: 0.92rem;
       outline: none;
+      font-family: inherit;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 82px;
     }
 
     input:focus,
-    select:focus {
+    select:focus,
+    textarea:focus {
       border-color: var(--accent);
+    }
+
+    .chat-thread {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 18px;
+      max-height: 440px;
+      overflow-y: auto;
+      padding: 12px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .chat-bubble {
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 0.9rem;
+    }
+
+    .chat-bubble.user {
+      background: rgba(56, 189, 248, 0.1);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+
+    .chat-bubble.assistant {
+      background: var(--bg-card);
+    }
+
+    .chat-bubble pre {
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: inherit;
+      margin-top: 6px;
     }
 
     .checkbox-row {
@@ -477,6 +521,7 @@
 
     <nav class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="run" role="tab">Yeni Analiz Başlat</button>
+      <button class="tab-btn" data-tab="chat" role="tab">Uzman Sohbet (CTF &amp; Lab)</button>
       <button class="tab-btn" data-tab="reports" role="tab">Raporlar</button>
       <button class="tab-btn" data-tab="memory" role="tab">Hafıza Arama</button>
       <button class="tab-btn" data-tab="audit" role="tab">Denetim Kayıtları (Audit Log)</button>
@@ -520,6 +565,32 @@
         <button type="submit" class="btn" id="run-submit-btn">Analizi Başlat</button>
       </form>
       <div id="run-alert" class="alert"></div>
+    </section>
+
+    <!-- Tab 2: Uzman Sohbet (CTF & Lab) -->
+    <section id="panel-chat" class="panel">
+      <div class="section-header">
+        <h2>Uzman Sohbet (CTF &amp; Lab Danışmanı)</h2>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="text" id="chat-session-id" value="default" style="width:150px;" title="Oturum ID" />
+          <button class="btn-secondary" id="refresh-chat-btn" type="button">Geçmişi Yenile</button>
+        </div>
+      </div>
+      <div id="chat-thread" class="chat-thread">
+        <p class="muted">Soru sorarak veya pasif araç/log çıktısı yapıştırarak teknik analiz alabilirsiniz.</p>
+      </div>
+      <form id="chat-form">
+        <div style="margin-bottom:12px;">
+          <label for="chat-question">Soru veya Senaryo</label>
+          <textarea id="chat-question" placeholder="Örn: Bu HTTP başlıklarında eksik güvenlik yapılandırmaları nelerdir?"></textarea>
+        </div>
+        <div style="margin-bottom:14px;">
+          <label for="chat-tool-output">Araç Çıktısı / HTTP Başlıkları / Log (İsteğe bağlı)</label>
+          <textarea id="chat-tool-output" placeholder="İsteğe bağlı olarak Nmap, OWASP ZAP, HTTP başlığı veya log çıktısı yapıştırın..."></textarea>
+        </div>
+        <button type="submit" class="btn" id="chat-submit-btn">Danışmana Sor</button>
+      </form>
+      <div id="chat-alert" class="alert"></div>
     </section>
 
     <!-- Tab 2: Raporlar -->
@@ -608,6 +679,7 @@
       document.querySelectorAll(".panel").forEach((panel) => {
         panel.classList.toggle("active", panel.id === "panel-" + tabId);
       });
+      if (tabId === "chat") loadChatHistory();
       if (tabId === "reports") loadReports();
       if (tabId === "memory") loadMemory();
       if (tabId === "audit") loadAudit();
@@ -821,6 +893,76 @@
       loadMemory();
     });
 
+    async function loadChatHistory() {
+      const sessionId = document.getElementById("chat-session-id").value.trim() || "default";
+      const thread = document.getElementById("chat-thread");
+      try {
+        const params = new URLSearchParams({ session_id: sessionId, limit: "50" });
+        const res = await fetch(`/api/chat/history?${params.toString()}`);
+        const data = await res.json();
+        if (!data.messages || data.messages.length === 0) {
+          thread.innerHTML = '<p class="muted">Bu oturumda henüz sohbet geçmişi yok.</p>';
+          return;
+        }
+        thread.innerHTML = data.messages
+          .map(
+            (msg) => `
+          <div class="chat-bubble ${escapeHtml(msg.role)}">
+            <div class="memory-header">
+              <span class="pill ${msg.role === "user" ? "pill-info" : "pill-ok"}">${msg.role === "user" ? "Kullanıcı" : "Uzman Danışman"}</span>
+              <span class="muted">${escapeHtml(msg.created_at)}${msg.model ? " · " + escapeHtml(msg.model) : ""}</span>
+            </div>
+            <pre>${escapeHtml(msg.message)}</pre>
+            ${msg.tool_output ? `<div class="muted" style="margin-top:6px;">[Ekli Çıktı: ${msg.tool_output.length} karakter]</div>` : ""}
+          </div>`
+          )
+          .join("");
+        thread.scrollTop = thread.scrollHeight;
+      } catch (err) {
+        thread.innerHTML = `<p class="muted">Sohbet geçmişi yüklenemedi: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    document.getElementById("chat-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("chat-submit-btn");
+      const alertBox = document.getElementById("chat-alert");
+      const question = document.getElementById("chat-question").value.trim();
+      const toolOutput = document.getElementById("chat-tool-output").value.trim();
+      const sessionId = document.getElementById("chat-session-id").value.trim() || "default";
+
+      btn.disabled = true;
+      btn.textContent = "Analiz ediliyor...";
+      alertBox.className = "alert";
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, tool_output: toolOutput, session_id: sessionId }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Hata: ${data.detail || "Danışman yanıt üretemedi."}`;
+        } else {
+          document.getElementById("chat-question").value = "";
+          document.getElementById("chat-tool-output").value = "";
+          alertBox.className = "alert show success";
+          alertBox.textContent = `Yanıt üretildi (RAG eşleşmesi: ${data.rag_hits}, Katman: ${data.model_tier}).`;
+          loadChatHistory();
+          loadStatus();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Danışmana Sor";
+      }
+    });
+
+    document.getElementById("refresh-chat-btn").addEventListener("click", () => loadChatHistory());
     document.getElementById("refresh-reports-btn").addEventListener("click", () => loadReports());
     document.getElementById("refresh-audit-btn").addEventListener("click", () => loadAudit());
 

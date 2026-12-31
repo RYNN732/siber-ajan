@@ -14,6 +14,7 @@
 - **Aşama 12 (Linux & Windows Savunma / Sistem Sertleştirme Denetimi):** Tamamlandı ve doğrulandı (`OSSecurityAuditor` — Linux `sysctl.conf`/`sudoers`/`cron` & Windows PowerShell/Registry/Secpol; `OSSecurityAgent`, `--audit-os` ve Web `audit-os` modu).
 - **Aşama 13 (Bağımlılık ve Tedarik Zinciri Denetimi + SBOM):** Tamamlandı ve doğrulandı (`DependencySupplyChainAuditor` — `requirements.txt`/`package.json`/`pyproject.toml`, sabitlenmemiş sürüm, riskli paket/install betiği, SimpleSBOM JSON; `--audit-deps` ve Web `audit-deps` modu).
 - **Aşama 14 (Kapsamlı Tek Tık Denetim & Rapor Dışa Aktarma):** Tamamlandı ve doğrulandı (`OrchestratorAgent` `full-audit` akışı: Kod + Config + Bulut + Bağımlılık tek seferde birleşik rapor; `ReportingAgent` `--export-json` yapısal JSON dışa aktarımı; Web panelinde `full-audit` modu ve `GET /api/reports/{filename}/download` tek tık indirme).
+- **Aşama 15 (Uzman Sohbet & CTF/Lab Danışmanı):** Tamamlandı ve doğrulandı (`SecurityAdvisorAgent` RAG + `tier="strong"`, `ChatHistoryStore` SQLite `logs/chat_history.db`, `--ask`, `POST /api/chat`, `GET /api/chat/history` ve panelde **"Uzman Sohbet (CTF & Lab)"** sekmesi).
 
 ## Klasör Yapısı
 
@@ -29,6 +30,7 @@ siber-ajan/
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── audit.py             # SQLite tabanlı UTC AuditLogger + get_total_tokens_logged()
+│   │   ├── chat_history.py      # SQLite tabanlı ChatHistoryStore (logs/chat_history.db)
 │   │   ├── llm_client.py        # Katmanlı OmniRouteClient (tier=fast|strong, last_usage, AuditLogger kaydı)
 │   │   ├── memory.py            # SQLite + FTS5 tabanlı KnowledgeBase & MemoryEntry
 │   │   └── scope.py             # ScopeGuard (IP/CIDR/domain + localhost engeli)
@@ -45,6 +47,7 @@ siber-ajan/
 │   ├── agents/
 │   │   ├── __init__.py
 │   │   ├── base.py              # AgentResult, BaseAgent (ABC)
+│   │   ├── advisor_agent.py     # SecurityAdvisorAgent (RAG + tier="strong" uzman sohbet & CTF/Lab danışmanı)
 │   │   ├── code_agent.py        # SourceCodeAnalysisAgent (SAST uzman ajanı)
 │   │   ├── analysis_agent.py    # DefensiveAnalysisAgent (pasif rapor, config, bulut ve bağımlılık/SBOM uzman ajanı)
 │   │   ├── forensics_agent.py   # DigitalForensicsAgent (adli dosya inceleme & IOC uzman ajanı)
@@ -69,7 +72,8 @@ siber-ajan/
 │   ├── test_forensics.py
 │   ├── test_os_audit.py
 │   ├── test_deps.py
-│   └── test_full_audit.py       # Full-audit orkestrasyon, --export-json ve /api/reports/{filename}/download testleri
+│   ├── test_full_audit.py       # Full-audit orkestrasyon, --export-json ve /api/reports/{filename}/download testleri
+│   └── test_advisor.py          # SecurityAdvisorAgent RAG/strong-tier, --ask ve /api/chat testleri
 ├── logs/                        # Çalışma zamanı SQLite veritabanları (audit.db, memory.db)
 └── reports/                     # Üretilen Markdown/JSON güvenlik raporları
 ```
@@ -90,6 +94,7 @@ siber-ajan/
 .\.venv\Scripts\python.exe src\main.py --audit-os path\to\os_exports --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-deps . --multi-agent
 .\.venv\Scripts\python.exe src\main.py --memory-search "PY-EVAL"
+.\.venv\Scripts\python.exe src\main.py --ask "Bu HTTP başlıklarında eksik güvenlik ayarları nelerdir?"
 
 # Yerel Yönetim Paneli (yalnızca 127.0.0.1 üzerinde)
 .\.venv\Scripts\python.exe src\main.py --web --port 8000

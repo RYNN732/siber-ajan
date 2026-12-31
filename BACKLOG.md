@@ -26,3 +26,26 @@ Kurallar:
 
 ## Aşama 15 – Mobil Güvenlik (Opsiyonel / En Son)
 - Yalnızca kullanıcı açıkça isterse: AndroidManifest.xml statik izin, debuggable="true", llowBackup="true" ve exported="true" bileşen denetimi (--audit-android).
+
+## Aşama 15 – Siber Güvenlik Uzman Sohbet & CTF/Lab Danışmanı (Advisor Agent) [TAMAMLANDI]
+- src/agents/advisor_agent.py (SecurityAdvisorAgent):
+  - BaseAgent sınıfından türesin, 	ier="strong" modelini kullansın.
+  - Kullanıcının sorusunu veya yapıştırdığı araç çıktısını (ör. Nmap, Gobuster, OWASP ZAP, HTTP başlıkları, loglar) alıp önce KnowledgeBase.search() ile ilgili geçmiş bulguları ve metodolojileri (RAG bağlamı) çeksin.
+  - Derin, yapılandırılmış, adım adım teknik analiz, olası zafiyet hipotezleri, doğrulama adımları ve savunma/çözüm önerileri üretsin.
+  - Sohbet geçmişini (logs/chat_history.db veya AuditLogger) kaydetsin.
+- src/web/app.py & src/web/static/index.html:
+  - POST /api/chat (soru + opsiyonel yapıştırılmış araç çıktısı + oturum ID) ve GET /api/chat/history uç noktalarını ekle.
+  - Web paneline **"Uzman Sohbet (CTF & Lab)"** sekmesi ekle; kullanıcı doğrudan mesaj yazabilsin, araç çıktısı yapıştırabilsin ve önceki konuşmaları görebilsin.
+- src/main.py: --ask "<soru>" CLI parametresi ekle.
+- 	ests/test_advisor.py ile birim ve Web API testlerini yaz.
+
+## Aşama 16 – Bilgi Tabanı Metodoloji Besleme (Cybersecurity Knowledge Seeder)
+- src/core/kb_seeder.py:
+  - KnowledgeBase içine yüksek güvenilirlikli (	rust_score=1.0, category="methodology") yapılandırılmış siber güvenlik bilgi paketleri yükleyen modül yaz:
+    - OWASP Web Top 10 analiz ve doğrulama metodolojisi (IDOR, SQLi, XSS, SSRF, Auth/Session, Misconfiguration).
+    - Ağ & Servis keşif çıktısı yorumlama rehberi (Nmap/port/servis analizi).
+    - Linux & Windows sistem sertleştirme ve yetki yükseltme kontrol listeleri.
+    - CTF / Laboratuvar problem çözme akışı (keşif -> hipotez -> doğrulama -> raporlama).
+  - Tekrar çalıştırıldığında aynı kayıtları çoğaltmasın (idempotent / deduplication).
+- src/main.py (--seed-kb) ve src/web/app.py (POST /api/memory/seed) entegrasyonu ekle.
+- 	ests/test_kb_seeder.py ile doğrula.

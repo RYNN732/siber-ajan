@@ -17,8 +17,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.core.audit import AuditLogger
+from src.core.chat_history import ChatHistoryStore
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.scope import ScopeGuard, ScopeViolationError
@@ -77,7 +79,7 @@ def _sanitize_filename_part(value: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
-        description="Modular Autonomous Cybersecurity Agent (Phase 3-14 Full-Audit, Multi-Agent, Defensive & Web)"
+        description="Modular Autonomous Cybersecurity Agent (Phase 3-15 Full-Audit, Advisor, Multi-Agent & Web)"
     )
     parser.add_argument(
         "--target",
@@ -142,6 +144,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="export_json",
         help="Also export a structured JSON report alongside the Markdown report.",
+    )
+    parser.add_argument(
+        "--ask",
+        default=None,
+        dest="ask",
+        help="Ask the RAG-enabled SecurityAdvisorAgent a cybersecurity/lab analysis question.",
+    )
+    parser.add_argument(
+        "--session-id",
+        default="cli",
+        dest="session_id",
+        help="Chat session identifier used with --ask (default: cli).",
     )
     parser.add_argument(
         "--multi-agent",
@@ -515,6 +529,34 @@ def _run_memory_search_mode(args: argparse.Namespace, audit_logger: AuditLogger)
     return 0
 
 
+def _run_ask_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
+    memory_path = args.memory_db or str(audit_logger.db_path.parent / "memory.db")
+    chat_path = str(audit_logger.db_path.parent / "chat_history.db")
+    client = OmniRouteClient(audit_logger=audit_logger)
+    kb = KnowledgeBase(db_path=memory_path)
+    history_store = ChatHistoryStore(db_path=chat_path)
+
+    advisor = SecurityAdvisorAgent(
+        llm_client=client,
+        audit_logger=audit_logger,
+        knowledge_base=kb,
+        chat_history=history_store,
+    )
+    result = advisor.execute(
+        {
+            "question": args.ask,
+            "session_id": args.session_id,
+            "model": args.model,
+        }
+    )
+    if result.status != "SUCCESS":
+        print(f"[ERROR] Advisor failed: {result.summary}", file=sys.stderr)
+        return 1
+
+    print(result.summary)
+    return 0
+
+
 def _run_web_mode(args: argparse.Namespace, audit_logger: AuditLogger) -> int:
     import uvicorn
 
@@ -552,6 +594,9 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if args.web:
         return _run_web_mode(args, audit_logger)
+
+    if args.ask is not None:
+        return _run_ask_mode(args, audit_logger)
 
     if args.memory_search is not None:
         return _run_memory_search_mode(args, audit_logger)
@@ -645,7 +690,7 @@ def run_cli(argv: Sequence[str] | None = None) -> int:
 
     if not args.target or not args.task:
         parser.error(
-            "Provide --web, --full-audit, --scan-code, --analyze-report, --audit-config, "
+            "Provide --web, --ask, --full-audit, --scan-code, --analyze-report, --audit-config, "
             "--audit-cloud, --forensics, --audit-os, --audit-deps, --memory-search, "
             "or both --target and --task."
         )

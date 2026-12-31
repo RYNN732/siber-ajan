@@ -1,5 +1,6 @@
 """Multi-agent orchestration and specialist agents package."""
 
+from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.agents.analysis_agent import DefensiveAnalysisAgent
 from src.agents.base import AgentResult, BaseAgent
 from src.agents.code_agent import SourceCodeAnalysisAgent
@@ -17,6 +18,7 @@ __all__ = [
     "OSSecurityAgent",
     "OrchestratorAgent",
     "ReportingAgent",
+    "SecurityAdvisorAgent",
     "SourceCodeAnalysisAgent",
     "VerificationAgent",
 ]

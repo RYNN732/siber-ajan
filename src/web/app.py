@@ -12,9 +12,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
+from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.reporting_agent import ReportingAgent
 from src.core.audit import AuditLogger
+from src.core.chat_history import ChatHistoryStore
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.tools.base import ToolRegistry
@@ -47,6 +49,15 @@ class RunAnalysisRequest(BaseModel):
     multi_agent: bool = True
     export_json: bool = False
     task: Optional[str] = None
+    model: Optional[str] = None
+
+
+class ChatRequest(BaseModel):
+    """Request payload for the expert cybersecurity advisor chat endpoint."""
+
+    question: str = Field(default="", description="User question or scenario.")
+    tool_output: str = Field(default="", description="Optional pasted tool output, headers, or logs.")
+    session_id: str = Field(default="default", min_length=1, max_length=64)
     model: Optional[str] = None
 
 
@@ -122,17 +133,19 @@ def create_app(
     reports_dir: str | Path = "reports",
     audit_db: str | Path = "logs/audit.db",
     memory_db: str | Path = "logs/memory.db",
+    chat_db: str | Path | None = None,
     llm_client: OmniRouteClient | None = None,
 ) -> FastAPI:
     """Create a configured FastAPI application instance."""
     reports_path = Path(reports_dir)
     audit_path = Path(audit_db)
     memory_path = Path(memory_db)
+    chat_path = Path(chat_db) if chat_db is not None else (audit_path.parent / "chat_history.db")
 
     application = FastAPI(
         title="Siber Ajan - Yerel Yönetim Paneli",
         description="Modüler otonom savunma güvenliği ajanı için yerel (127.0.0.1) yönetim arayüzü.",
-        version="0.8.0",
+        version="0.15.0",
     )
 
     def _get_services() -> tuple[AuditLogger, KnowledgeBase, ToolRegistry]:
@@ -140,6 +153,9 @@ def create_app(
         knowledge_base = KnowledgeBase(db_path=memory_path)
         registry = _build_registry(audit_logger)
         return audit_logger, knowledge_base, registry
+
+    def _get_chat_store() -> ChatHistoryStore:
+        return ChatHistoryStore(db_path=chat_path)
 
     @application.get("/", response_class=HTMLResponse)
     def serve_dashboard() -> HTMLResponse:
@@ -379,6 +395,61 @@ def create_app(
         return {
             "count": len(events),
             "events": [event.model_dump() for event in events],
+        }
+
+    @application.post("/api/chat")
+    def advisor_chat(request: ChatRequest) -> dict[str, Any]:
+        if not request.question.strip() and not request.tool_output.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Soru veya yapıştırılmış araç çıktısından en az biri doldurulmalıdır.",
+            )
+
+        audit_logger, knowledge_base, _ = _get_services()
+        chat_store = _get_chat_store()
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
+
+        advisor = SecurityAdvisorAgent(
+            llm_client=client,
+            audit_logger=audit_logger,
+            knowledge_base=knowledge_base,
+            chat_history=chat_store,
+        )
+        result = advisor.execute(
+            {
+                "question": request.question,
+                "tool_output": request.tool_output,
+                "session_id": request.session_id,
+                "model": request.model,
+            }
+        )
+        if result.status != "SUCCESS":
+            raise HTTPException(status_code=500, detail=result.summary)
+
+        return {
+            "status": "SUCCESS",
+            "session_id": result.metadata.get("session_id", request.session_id),
+            "answer": result.metadata.get("answer", result.summary),
+            "rag_hits": result.metadata.get("rag_hits", 0),
+            "rag_context": result.metadata.get("rag_context", []),
+            "model_tier": result.metadata.get("model_tier", "strong"),
+            "model": result.metadata.get("model", ""),
+            "token_usage": result.metadata.get("token_usage", {}),
+        }
+
+    @application.get("/api/chat/history")
+    def get_chat_history(
+        session_id: Optional[str] = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        chat_store = _get_chat_store()
+        messages = chat_store.get_history(session_id=session_id, limit=limit)
+        sessions = chat_store.list_sessions(limit=20)
+        return {
+            "session_id": session_id,
+            "count": len(messages),
+            "messages": [msg.model_dump() for msg in messages],
+            "sessions": sessions,
         }
 
     return application

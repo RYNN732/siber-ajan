@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 FORBIDDEN_CHARS = re.compile(r"[;&|`$><\n\r]")
+ANSI_ESCAPE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 
 ALLOWED_TOOLS: Dict[str, Dict[str, str]] = {
     "nmap": {"risk": "active", "desc": "Port ve servis taraması"},
@@ -128,8 +129,8 @@ class KaliBridge:
             )
             _, stdout, stderr = client.exec_command(safe_cmd, timeout=timeout)
             exit_code = stdout.channel.recv_exit_status()
-            out_text = stdout.read().decode("utf-8", errors="replace")
-            err_text = stderr.read().decode("utf-8", errors="replace")
+            out_text = ANSI_ESCAPE.sub("", stdout.read().decode("utf-8", errors="replace"))
+            err_text = ANSI_ESCAPE.sub("", stderr.read().decode("utf-8", errors="replace"))
             return KaliExecResult(
                 status="completed" if exit_code == 0 else "failed",
                 command=safe_cmd,

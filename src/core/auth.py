@@ -164,6 +164,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
                 "/api/engagements",
                 "/api/chat",
                 "/api/chat/free",
+                "/api/chat/image",
             }
             or (
                 norm_path.startswith("/api/engagements/")

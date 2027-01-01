@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from collections import deque
 from datetime import datetime, timezone
 import html as html_lib
@@ -10,11 +11,14 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import threading
 import time
 from typing import Any, Callable, Iterator, Literal, Optional
+from urllib.parse import quote
 
 from dotenv import load_dotenv
+import httpx
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
@@ -98,6 +102,14 @@ SECURITY_HEADERS: dict[str, str] = {
 }
 ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
 MAX_REQUEST_BODY_BYTES: int = 25 * 1024 * 1024  # 25 MB (supports multipart attachments + base64 images)
+
+POLLINATIONS_IMAGE_BASE_URL: str = "https://image.pollinations.ai/prompt"
+IMAGE_ASPECT_RATIO_MAP: dict[str, tuple[int, int]] = {
+    "1:1": (1024, 1024),
+    "16:9": (1280, 720),
+    "9:16": (720, 1280),
+}
+MAX_GENERATED_IMAGE_BYTES: int = 15 * 1024 * 1024  # 15 MB safety ceiling
 
 DEFAULT_RATE_LIMIT_GENERAL_PER_MIN: int = 120
 DEFAULT_RATE_LIMIT_HEAVY_PER_MIN: int = 20
@@ -316,6 +328,17 @@ class FreeChatRequest(BaseModel):
         default_factory=list,
         description="Optional parsed file/image attachments from /api/attachments/parse.",
     )
+
+
+class FreeChatImageRequest(BaseModel):
+    """Request payload for free Flux image generation in Free Chat via Pollinations."""
+
+    prompt: str = Field(default="", max_length=2000, description="Image generation prompt.")
+    aspect_ratio: Literal["1:1", "16:9", "9:16"] = Field(
+        default="1:1",
+        description="Output aspect ratio (1:1, 16:9, or 9:16).",
+    )
+    model: str = Field(default="flux", max_length=40, description="Pollinations model name.")
 
 
 class OrchestrateRequest(BaseModel):
@@ -2542,6 +2565,124 @@ def create_app(
             ) from exc
         finally:
             service = None
+
+    @application.post("/api/chat/image")
+    def generate_free_chat_image(request: FreeChatImageRequest) -> dict[str, Any]:
+        """Generate a free image via Pollinations Flux API and return it as a base64 data URL."""
+        audit_logger, _, _ = _get_services()
+        clean_prompt = request.prompt.strip()
+        if not clean_prompt:
+            raise HTTPException(
+                status_code=400,
+                detail="Görsel üretmek için lütfen bir açıklama (prompt) girin.",
+            )
+
+        clean_model = request.model.strip() or "flux"
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}", clean_model):
+            clean_model = "flux"
+
+        width, height = IMAGE_ASPECT_RATIO_MAP[request.aspect_ratio]
+        seed = secrets.randbelow(2_147_483_647) + 1
+        encoded_prompt = quote(clean_prompt, safe="")
+        image_url = (
+            f"{POLLINATIONS_IMAGE_BASE_URL}/{encoded_prompt}"
+            f"?width={width}&height={height}&model={quote(clean_model, safe='')}"
+            f"&nologo=true&seed={seed}"
+        )
+
+        try:
+            resp = httpx.get(
+                image_url,
+                timeout=60.0,
+                follow_redirects=True,
+                headers={"Accept": "image/*", "User-Agent": "SiberAjan-FreeChat/3.5"},
+            )
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            audit_logger.log_event(
+                agent_name="free_chat_image",
+                action="image_generate",
+                target=clean_model,
+                status="TIMEOUT",
+                details={"aspect_ratio": request.aspect_ratio, "error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=504,
+                detail="Görsel üretim servisi zaman aşımına uğradı (60 sn). Lütfen tekrar deneyin.",
+            ) from exc
+        except Exception as exc:
+            audit_logger.log_event(
+                agent_name="free_chat_image",
+                action="image_generate",
+                target=clean_model,
+                status="FAILED",
+                details={"aspect_ratio": request.aspect_ratio, "error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Görsel üretim servisine bağlanılamadı. Lütfen biraz sonra tekrar deneyin.",
+            ) from exc
+
+        status_code = int(getattr(resp, "status_code", 0) or 0)
+        if status_code < 200 or status_code >= 300:
+            audit_logger.log_event(
+                agent_name="free_chat_image",
+                action="image_generate",
+                target=clean_model,
+                status="FAILED",
+                details={"aspect_ratio": request.aspect_ratio, "upstream_status": status_code},
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=f"Görsel üretim servisi hata döndürdü (HTTP {status_code}). Lütfen biraz sonra tekrar deneyin.",
+            )
+
+        raw_bytes = bytes(getattr(resp, "content", b"") or b"")
+        if not raw_bytes:
+            raise HTTPException(
+                status_code=502,
+                detail="Görsel üretim servisi boş yanıt döndürdü.",
+            )
+        if len(raw_bytes) > MAX_GENERATED_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=502,
+                detail="Üretilen görsel izin verilen maksimum boyut sınırını aşıyor.",
+            )
+
+        raw_ct = str((getattr(resp, "headers", {}) or {}).get("content-type", "") or "")
+        mime = raw_ct.split(";")[0].strip().lower()
+        if not mime.startswith("image/"):
+            if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                mime = "image/png"
+            elif raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
+                mime = "image/webp"
+            else:
+                mime = "image/jpeg"
+
+        b64_payload = base64.b64encode(raw_bytes).decode("ascii")
+        data_url = f"data:{mime};base64,{b64_payload}"
+
+        audit_logger.log_event(
+            agent_name="free_chat_image",
+            action="image_generate",
+            target=clean_model,
+            status="COMPLETED",
+            details={
+                "aspect_ratio": request.aspect_ratio,
+                "width": width,
+                "height": height,
+                "size_bytes": len(raw_bytes),
+                "mime": mime,
+            },
+        )
+        return {
+            "image_data_url": data_url,
+            "prompt": clean_prompt,
+            "width": width,
+            "height": height,
+            "aspect_ratio": request.aspect_ratio,
+            "model": clean_model,
+            "seed": seed,
+        }
 
     @application.get("/api/chat/history")
     def get_chat_history(

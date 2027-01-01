@@ -1514,6 +1514,18 @@
           <button
             type="button"
             class="btn-secondary"
+            id="generateImageBtn"
+            style="background:rgba(137,87,229,0.2); border-color:rgba(137,87,229,0.7); color:#d8b4fe;"
+            title="Mesaj kutusundaki açıklamadan ücretsiz Flux görseli üret"
+          >Görsel Üret</button>
+          <select id="imageAspectRatio" style="width:auto; min-width:86px; padding:7px 10px;" title="Görsel En-Boy Oranı">
+            <option value="1:1" selected>1:1</option>
+            <option value="16:9">16:9</option>
+            <option value="9:16">9:16</option>
+          </select>
+          <button
+            type="button"
+            class="btn-secondary"
             id="cancelFreeChatBtn"
             style="display:none; background:rgba(239,68,68,0.16); border-color:rgba(239,68,68,0.65); color:#fca5a5;"
           >İptal Et</button>
@@ -4243,6 +4255,157 @@
       e.preventDefault();
       submitFreeChatMessage();
     });
+
+    async function generateFreeChatImage() {
+      const inputEl = document.getElementById("free-chat-input");
+      const ratioEl = document.getElementById("imageAspectRatio");
+      const genBtn = document.getElementById("generateImageBtn");
+      const sendBtn = document.getElementById("free-chat-submit-btn");
+      const cancelBtn = document.getElementById("cancelFreeChatBtn");
+      const alertBox = document.getElementById("free-chat-alert");
+      const thread = document.getElementById("free-chat-thread");
+
+      const prompt = (inputEl ? inputEl.value : "").trim();
+      const aspectRatio = (ratioEl ? ratioEl.value : "1:1") || "1:1";
+      if (!prompt) {
+        if (alertBox) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = "Görsel üretmek için lütfen mesaj kutusuna bir açıklama yazın.";
+        }
+        return;
+      }
+
+      if (activeFreeChatAbortController) {
+        activeFreeChatAbortedByUser = false;
+        activeFreeChatAbortController.abort();
+      }
+      const controller = new AbortController();
+      activeFreeChatAbortController = controller;
+      activeFreeChatAbortedByUser = false;
+      activeFreeChatTimeoutHandle = setTimeout(() => {
+        activeFreeChatAbortedByUser = false;
+        controller.abort();
+      }, 75000);
+
+      if (genBtn) {
+        genBtn.disabled = true;
+        genBtn.textContent = "Görsel Üretiliyor...";
+      }
+      if (sendBtn) sendBtn.disabled = true;
+      if (cancelBtn) {
+        cancelBtn.style.display = "inline-flex";
+        cancelBtn.disabled = false;
+      }
+      if (alertBox) {
+        alertBox.className = "alert show";
+        alertBox.textContent = `Flux görseli üretiliyor (${aspectRatio})...`;
+      }
+
+      try {
+        const res = await fetch("/api/chat/image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt,
+            aspect_ratio: aspectRatio,
+            model: "flux",
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.image_data_url) {
+          if (alertBox) {
+            alertBox.className = "alert show error";
+            alertBox.textContent = `Hata: ${data.detail || "Görsel üretilemedi."}`;
+          }
+          return;
+        }
+
+        if (inputEl) inputEl.value = "";
+        if (thread) {
+          const placeholder = thread.querySelector("p.muted");
+          if (placeholder && thread.children.length === 1) {
+            thread.innerHTML = "";
+          }
+          const userBubble = document.createElement("div");
+          userBubble.className = "chat-msg user";
+          userBubble.innerHTML = `
+            <div class="chat-meta"><span>Siz · Görsel İstemi (${escapeHtml(aspectRatio)})</span></div>
+            <div class="free-chat-body">${escapeHtml(data.prompt || prompt)}</div>
+          `;
+          thread.appendChild(userBubble);
+
+          const ext = data.image_data_url.startsWith("data:image/png")
+            ? "png"
+            : data.image_data_url.startsWith("data:image/webp")
+              ? "webp"
+              : "jpg";
+          const downloadName = `siber_ajan_${(data.model || "flux").replace(/[^a-z0-9_-]/gi, "")}_${Date.now()}.${ext}`;
+          const imgBubble = document.createElement("div");
+          imgBubble.className = "chat-msg assistant";
+          imgBubble.innerHTML = `
+            <div class="chat-meta">
+              <span>Görsel Üretici · ${escapeHtml(data.model || "flux")} (${escapeHtml(data.width)}x${escapeHtml(data.height)})</span>
+            </div>
+            <div style="margin-top:6px;">
+              <img
+                src="${data.image_data_url}"
+                alt="${escapeHtml(data.prompt || prompt)}"
+                style="max-width:100%; max-height:520px; border-radius:8px; border:1px solid var(--border); display:block;"
+              />
+              <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
+                <a
+                  href="${data.image_data_url}"
+                  download="${downloadName}"
+                  class="btn-secondary"
+                  style="text-decoration:none; display:inline-block; padding:5px 12px; font-size:0.82rem;"
+                >İndir</a>
+                <span class="muted" style="font-size:0.78rem;">${escapeHtml(data.width)}×${escapeHtml(data.height)} · ${escapeHtml(data.model || "flux")}</span>
+              </div>
+            </div>
+          `;
+          thread.appendChild(imgBubble);
+          thread.scrollTop = thread.scrollHeight;
+        }
+        if (alertBox) {
+          alertBox.className = "alert show success";
+          alertBox.textContent = `Görsel başarıyla üretildi (${data.width}x${data.height} · ${data.model || "flux"}).`;
+        }
+      } catch (err) {
+        if (alertBox) {
+          alertBox.className = "alert show error";
+          if (err && err.name === "AbortError") {
+            alertBox.textContent = activeFreeChatAbortedByUser
+              ? "Görsel üretim isteği kullanıcı tarafından iptal edildi."
+              : "Görsel üretim isteği zaman aşımına uğradı. Lütfen tekrar deneyin.";
+          } else {
+            alertBox.textContent = `Görsel üretim hatası: ${err.message}`;
+          }
+        }
+      } finally {
+        if (activeFreeChatTimeoutHandle) {
+          clearTimeout(activeFreeChatTimeoutHandle);
+          activeFreeChatTimeoutHandle = null;
+        }
+        if (activeFreeChatAbortController === controller) {
+          activeFreeChatAbortController = null;
+        }
+        activeFreeChatAbortedByUser = false;
+        if (cancelBtn) cancelBtn.style.display = "none";
+        if (genBtn) {
+          genBtn.disabled = false;
+          genBtn.textContent = "Görsel Üret";
+        }
+        if (sendBtn) sendBtn.disabled = false;
+      }
+    }
+
+    const generateImageBtnEl = document.getElementById("generateImageBtn");
+    if (generateImageBtnEl) {
+      generateImageBtnEl.addEventListener("click", () => {
+        generateFreeChatImage();
+      });
+    }
 
     document.getElementById("free-chat-input").addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {

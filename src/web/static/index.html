@@ -1124,6 +1124,26 @@
         <p>Modüler Savunma Güvenliği Analizi, Hafıza ve Denetim Merkezi</p>
       </div>
       <div class="header-actions">
+        <span
+          id="kaliVmStatusBadge"
+          class="pill"
+          style="background:rgba(148,163,184,0.14); border:1px solid rgba(148,163,184,0.35); color:#cbd5e1; font-size:0.78rem;"
+          title="VirtualBox Kali VM ve ZAP durumu"
+        >Kali: Kontrol...</span>
+        <button
+          type="button"
+          class="btn-secondary"
+          id="startKaliVmBtn"
+          style="border-color:rgba(34,197,94,0.5); color:#86efac; padding:6px 10px; font-size:0.8rem;"
+          title="VirtualBox Kali sanal makinesini arka planda (headless) başlat"
+        >Kali Başlat (Arka Plan)</button>
+        <button
+          type="button"
+          class="btn-secondary"
+          id="stopKaliVmBtn"
+          style="border-color:rgba(239,68,68,0.45); color:#fca5a5; padding:6px 10px; font-size:0.8rem;"
+          title="VirtualBox Kali sanal makinesine güvenli ACPI kapatma sinyali gönder"
+        >Kali Kapat</button>
         <a
           href="/api/kali/ui"
           target="_blank"
@@ -4800,8 +4820,128 @@
       }
     }
 
+    // --- Headless VirtualBox Kali VM Start / Stop / Status Control ---
+    let kaliVmPollTimer = null;
+
+    function renderKaliVmBadge(data) {
+      const badge = document.getElementById("kaliVmStatusBadge");
+      const startBtn = document.getElementById("startKaliVmBtn");
+      const stopBtn = document.getElementById("stopKaliVmBtn");
+      if (!badge) return;
+
+      if (data && data.zap_ready) {
+        badge.textContent = "Kali: ZAP Hazır";
+        badge.style.background = "rgba(34,197,94,0.18)";
+        badge.style.borderColor = "rgba(34,197,94,0.65)";
+        badge.style.color = "#86efac";
+      } else if (data && data.vm_running) {
+        badge.textContent = "Kali: Çalışıyor";
+        badge.style.background = "rgba(245,158,11,0.18)";
+        badge.style.borderColor = "rgba(245,158,11,0.65)";
+        badge.style.color = "#fcd34d";
+      } else {
+        badge.textContent = "Kali: Kapalı";
+        badge.style.background = "rgba(148,163,184,0.14)";
+        badge.style.borderColor = "rgba(148,163,184,0.35)";
+        badge.style.color = "#cbd5e1";
+      }
+      if (startBtn) startBtn.disabled = Boolean(data && data.vm_running && data.zap_ready);
+      if (stopBtn) stopBtn.disabled = Boolean(data && !data.vm_running);
+    }
+
+    async function refreshKaliVmStatus() {
+      try {
+        const res = await fetch("/api/lab/kali/status");
+        if (!res.ok) return null;
+        const data = await res.json();
+        renderKaliVmBadge(data);
+        return data;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function startKaliVmPolling(mode) {
+      if (kaliVmPollTimer) {
+        clearInterval(kaliVmPollTimer);
+        kaliVmPollTimer = null;
+      }
+      let ticks = 0;
+      const maxTicks = mode === "start" ? 16 : 12; // ~48s for boot/ZAP, ~36s for ACPI shutdown
+      kaliVmPollTimer = setInterval(async () => {
+        ticks += 1;
+        const st = await refreshKaliVmStatus();
+        if (
+          (mode === "start" && st && st.zap_ready) ||
+          (mode === "stop" && st && !st.vm_running) ||
+          ticks >= maxTicks
+        ) {
+          clearInterval(kaliVmPollTimer);
+          kaliVmPollTimer = null;
+        }
+      }, 3000);
+    }
+
+    const startKaliBtnEl = document.getElementById("startKaliVmBtn");
+    if (startKaliBtnEl) {
+      startKaliBtnEl.addEventListener("click", async () => {
+        const badge = document.getElementById("kaliVmStatusBadge");
+        startKaliBtnEl.disabled = true;
+        startKaliBtnEl.textContent = "Başlatılıyor...";
+        if (badge) {
+          badge.textContent = "Kali: Başlatılıyor...";
+          badge.style.background = "rgba(56,189,248,0.16)";
+          badge.style.borderColor = "rgba(56,189,248,0.55)";
+          badge.style.color = "#7dd3fc";
+        }
+        try {
+          const res = await fetch("/api/lab/kali/start", { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            alert(data.detail || "Kali VM başlatılamadı.");
+            await refreshKaliVmStatus();
+          } else {
+            renderKaliVmBadge(data);
+            if (!data.zap_ready) {
+              startKaliVmPolling("start");
+            }
+          }
+        } catch (err) {
+          alert(`Kali VM başlatma hatası: ${err.message}`);
+        } finally {
+          startKaliBtnEl.textContent = "Kali Başlat (Arka Plan)";
+          refreshKaliVmStatus();
+        }
+      });
+    }
+
+    const stopKaliBtnEl = document.getElementById("stopKaliVmBtn");
+    if (stopKaliBtnEl) {
+      stopKaliBtnEl.addEventListener("click", async () => {
+        stopKaliBtnEl.disabled = true;
+        stopKaliBtnEl.textContent = "Kapatılıyor...";
+        try {
+          const res = await fetch("/api/lab/kali/stop", { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            alert(data.detail || "Kali VM kapatma sinyali gönderilemedi.");
+          } else {
+            startKaliVmPolling("stop");
+          }
+        } catch (err) {
+          alert(`Kali VM kapatma hatası: ${err.message}`);
+        } finally {
+          stopKaliBtnEl.textContent = "Kali Kapat";
+          refreshKaliVmStatus();
+        }
+      });
+    }
+
     // Initial load
-    checkAuthAndBoot().then(() => applyKaliTransferIfPresent());
+    checkAuthAndBoot().then(() => {
+      applyKaliTransferIfPresent();
+      refreshKaliVmStatus();
+    });
   </script>
 </body>
 </html>

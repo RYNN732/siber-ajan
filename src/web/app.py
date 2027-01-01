@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
+import subprocess
 import threading
 import time
 from typing import Any, Callable, Iterator, Literal, Optional
@@ -113,6 +115,9 @@ GROQ_CHAT_COMPLETIONS_URL: str = "https://api.groq.com/openai/v1/chat/completion
 GROQ_PROMPT_ENHANCER_MODEL: str = "llama-3.1-8b-instant"
 HF_FLUX_IMAGE_URL: str = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
 HF_FLUX_MODEL_NAME: str = "FLUX.1-schnell"
+DEFAULT_KALI_VM_NAME: str = "kali-linux-2025.4-virtualbox-amd64"
+DEFAULT_VBOXMANAGE_PATH: str = r"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe"
+DEFAULT_ZAP_HEALTH_URL: str = "http://127.0.0.1:8080/JSON/core/view/version/"
 IMAGE_ASPECT_RATIO_MAP: dict[str, tuple[int, int]] = {
     "1:1": (1024, 1024),
     "16:9": (1280, 720),
@@ -3048,6 +3053,227 @@ def create_app(
             "provider_error": provider_error,
             "hf_error": hf_error,
             "seed": seed,
+        }
+
+    def _get_kali_vm_settings() -> tuple[str, str]:
+        vm_name = os.getenv("KALI_VM_NAME", DEFAULT_KALI_VM_NAME).strip() or DEFAULT_KALI_VM_NAME
+        if not re.fullmatch(r"[A-Za-z0-9._\-\s]{1,128}", vm_name):
+            raise HTTPException(
+                status_code=400,
+                detail="Geçersiz KALI_VM_NAME değeri. Yalnızca harf, rakam, boşluk ve ._- karakterleri kullanılabilir.",
+            )
+        vbox_path = (
+            os.getenv("VBOXMANAGE_PATH", DEFAULT_VBOXMANAGE_PATH).strip()
+            or DEFAULT_VBOXMANAGE_PATH
+        )
+        return vm_name, vbox_path
+
+    def _vboxmanage_exists(vbox_path: str) -> bool:
+        return Path(vbox_path).is_file() or shutil.which(vbox_path) is not None
+
+    def _is_kali_vm_running(vbox_path: str, vm_name: str) -> bool:
+        proc = subprocess.run(
+            [vbox_path, "list", "runningvms"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            shell=False,
+            check=False,
+        )
+        stdout_text = proc.stdout or ""
+        target_quoted = f'"{vm_name}"'.lower()
+        for line in stdout_text.splitlines():
+            clean_line = line.strip().lower()
+            if clean_line.startswith(target_quoted) or target_quoted in clean_line:
+                return True
+        return False
+
+    def _is_zap_ready() -> bool:
+        zap_url = (
+            os.getenv("ZAP_API_URL", "").strip()
+            or os.getenv("ZAP_BASE_URL", "").strip()
+            or DEFAULT_ZAP_HEALTH_URL
+        )
+        try:
+            resp = httpx.get(zap_url, timeout=2.0, follow_redirects=False)
+            return 200 <= int(getattr(resp, "status_code", 0) or 0) < 400
+        except Exception:
+            return False
+
+    @application.get("/api/lab/kali/status")
+    def get_kali_vm_status() -> dict[str, Any]:
+        """Check whether the VirtualBox Kali VM is running and whether ZAP API is reachable."""
+        vm_name, vbox_path = _get_kali_vm_settings()
+        vbox_available = _vboxmanage_exists(vbox_path)
+        vm_running = False
+        if vbox_available:
+            try:
+                vm_running = _is_kali_vm_running(vbox_path, vm_name)
+            except Exception:
+                vm_running = False
+        zap_ready = _is_zap_ready()
+        if zap_ready:
+            status_label = "ZAP Hazır"
+        elif vm_running:
+            status_label = "Çalışıyor"
+        else:
+            status_label = "Kapalı"
+        return {
+            "vm_name": vm_name,
+            "vboxmanage_available": vbox_available,
+            "vm_running": vm_running,
+            "zap_ready": zap_ready,
+            "status_label": status_label,
+        }
+
+    @application.post("/api/lab/kali/start")
+    def start_kali_vm() -> dict[str, Any]:
+        """Start the configured VirtualBox Kali VM in headless background mode."""
+        audit_logger, _, _ = _get_services()
+        vm_name, vbox_path = _get_kali_vm_settings()
+        if not _vboxmanage_exists(vbox_path):
+            audit_logger.log_event(
+                agent_name="kali_vm_control",
+                action="kali_vm_start",
+                target=vm_name,
+                status="FAILED",
+                details={"error": "vboxmanage_not_found"},
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"VBoxManage.exe bulunamadı ({vbox_path}). Lütfen .env içindeki VBOXMANAGE_PATH yolunu doğrulayın.",
+            )
+
+        if _is_kali_vm_running(vbox_path, vm_name):
+            zap_ready = _is_zap_ready()
+            return {
+                "status": "already_running",
+                "message": "Kali zaten çalışıyor",
+                "vm_name": vm_name,
+                "vm_running": True,
+                "zap_ready": zap_ready,
+            }
+
+        try:
+            proc = subprocess.run(
+                [vbox_path, "startvm", vm_name, "--type", "headless"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                shell=False,
+                check=False,
+            )
+        except Exception as exc:
+            audit_logger.log_event(
+                agent_name="kali_vm_control",
+                action="kali_vm_start",
+                target=vm_name,
+                status="FAILED",
+                details={"error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Kali VM başlatma komutu yürütülemedi.",
+            ) from exc
+
+        if proc.returncode != 0:
+            err_msg = SecurityGuard().redact_secrets((proc.stderr or proc.stdout or "").strip())[:300]
+            audit_logger.log_event(
+                agent_name="kali_vm_control",
+                action="kali_vm_start",
+                target=vm_name,
+                status="FAILED",
+                details={"returncode": proc.returncode, "stderr": err_msg},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"Kali VM başlatılamadı: {err_msg or 'VBoxManage hata döndürdü.'}",
+            )
+
+        audit_logger.log_event(
+            agent_name="kali_vm_control",
+            action="kali_vm_start",
+            target=vm_name,
+            status="COMPLETED",
+            details={"mode": "headless"},
+        )
+        return {
+            "status": "started",
+            "message": "Kali arka planda (headless) başlatıldı.",
+            "vm_name": vm_name,
+            "vm_running": True,
+            "zap_ready": _is_zap_ready(),
+        }
+
+    @application.post("/api/lab/kali/stop")
+    def stop_kali_vm() -> dict[str, Any]:
+        """Gracefully shut down the running VirtualBox Kali VM via ACPI power button."""
+        audit_logger, _, _ = _get_services()
+        vm_name, vbox_path = _get_kali_vm_settings()
+        if not _vboxmanage_exists(vbox_path):
+            raise HTTPException(
+                status_code=400,
+                detail=f"VBoxManage.exe bulunamadı ({vbox_path}). Lütfen .env içindeki VBOXMANAGE_PATH yolunu doğrulayın.",
+            )
+
+        if not _is_kali_vm_running(vbox_path, vm_name):
+            return {
+                "status": "already_stopped",
+                "message": "Kali zaten kapalı.",
+                "vm_name": vm_name,
+                "vm_running": False,
+                "zap_ready": False,
+            }
+
+        try:
+            proc = subprocess.run(
+                [vbox_path, "controlvm", vm_name, "acpipowerbutton"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                shell=False,
+                check=False,
+            )
+        except Exception as exc:
+            audit_logger.log_event(
+                agent_name="kali_vm_control",
+                action="kali_vm_stop",
+                target=vm_name,
+                status="FAILED",
+                details={"error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Kali VM kapatma komutu yürütülemedi.",
+            ) from exc
+
+        if proc.returncode != 0:
+            err_msg = SecurityGuard().redact_secrets((proc.stderr or proc.stdout or "").strip())[:300]
+            audit_logger.log_event(
+                agent_name="kali_vm_control",
+                action="kali_vm_stop",
+                target=vm_name,
+                status="FAILED",
+                details={"returncode": proc.returncode, "stderr": err_msg},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"Kali VM kapatma sinyali gönderilemedi: {err_msg or 'VBoxManage hata döndürdü.'}",
+            )
+
+        audit_logger.log_event(
+            agent_name="kali_vm_control",
+            action="kali_vm_stop",
+            target=vm_name,
+            status="COMPLETED",
+            details={"signal": "acpipowerbutton"},
+        )
+        return {
+            "status": "stopping",
+            "message": "Kali için güvenli kapatma (ACPI) sinyali gönderildi.",
+            "vm_name": vm_name,
+            "vm_running": True,
+            "zap_ready": False,
         }
 
     @application.get("/api/chat/history")

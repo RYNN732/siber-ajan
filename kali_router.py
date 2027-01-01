@@ -93,7 +93,10 @@ def kali_ui():
 <div class="wrap">
   <div class="top">
     <h2>Kali Linux Lab Köprüsü</h2>
-    <div>
+    <div class="btn-group">
+      <span id="kaliVmStatusBadge" class="badge">Kali: Kontrol...</span>
+      <button id="startKaliVmBtn" class="btn-primary" type="button" onclick="startKaliVm()" style="padding:6px 10px; font-size:12px;">Kali Başlat (Arka Plan)</button>
+      <button id="stopKaliVmBtn" class="btn-danger-sm" type="button" onclick="stopKaliVm()">Kali Kapat</button>
       <span id="statusBadge" class="badge">Kontrol ediliyor...</span>
       <a class="btn-back" href="/">Ana Panele Dön</a>
     </div>
@@ -623,9 +626,104 @@ async function addCveSummaryToBasket() {
   renderBasket();
 }
 
+let kaliVmPollHandle = null;
+
+function updateKaliVmBadgeUi(data) {
+  const badge = document.getElementById('kaliVmStatusBadge');
+  const startBtn = document.getElementById('startKaliVmBtn');
+  const stopBtn = document.getElementById('stopKaliVmBtn');
+  if (!badge) return;
+  if (data && data.zap_ready) {
+    badge.textContent = 'Kali: ZAP Hazır';
+    badge.className = 'badge ok';
+    badge.style.background = '#23863633';
+    badge.style.color = '#7ee787';
+    badge.style.border = '1px solid #2ea043';
+  } else if (data && data.vm_running) {
+    badge.textContent = 'Kali: Çalışıyor';
+    badge.className = 'badge';
+    badge.style.background = '#d2992233';
+    badge.style.color = '#f0883e';
+    badge.style.border = '1px solid #d29922';
+  } else {
+    badge.textContent = 'Kali: Kapalı';
+    badge.className = 'badge';
+    badge.style.background = '#21262d';
+    badge.style.color = '#8b949e';
+    badge.style.border = '1px solid #30363d';
+  }
+  if (startBtn) startBtn.disabled = Boolean(data && data.vm_running && data.zap_ready);
+  if (stopBtn) stopBtn.disabled = Boolean(data && !data.vm_running);
+}
+
+async function refreshKaliVmStatus() {
+  try {
+    const res = await fetch('/api/lab/kali/status');
+    if (!res.ok) return null;
+    const data = await res.json();
+    updateKaliVmBadgeUi(data);
+    return data;
+  } catch (e) {
+    return null;
+  }
+}
+
+function pollKaliVm(mode) {
+  if (kaliVmPollHandle) clearInterval(kaliVmPollHandle);
+  let ticks = 0;
+  kaliVmPollHandle = setInterval(async () => {
+    ticks += 1;
+    const st = await refreshKaliVmStatus();
+    if ((mode === 'start' && st && st.zap_ready) || (mode === 'stop' && st && !st.vm_running) || ticks >= 15) {
+      clearInterval(kaliVmPollHandle);
+      kaliVmPollHandle = null;
+    }
+  }, 3000);
+}
+
+async function startKaliVm() {
+  const btn = document.getElementById('startKaliVmBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Başlatılıyor...'; }
+  try {
+    const res = await fetch('/api/lab/kali/start', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(data.detail || 'Kali VM başlatılamadı.');
+    } else {
+      updateKaliVmBadgeUi(data);
+      if (!data.zap_ready) pollKaliVm('start');
+    }
+  } catch (e) {
+    alert('Kali VM başlatma hatası.');
+  } finally {
+    if (btn) btn.textContent = 'Kali Başlat (Arka Plan)';
+    refreshKaliVmStatus();
+  }
+}
+
+async function stopKaliVm() {
+  const btn = document.getElementById('stopKaliVmBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Kapatılıyor...'; }
+  try {
+    const res = await fetch('/api/lab/kali/stop', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(data.detail || 'Kali VM kapatılamadı.');
+    } else {
+      pollKaliVm('stop');
+    }
+  } catch (e) {
+    alert('Kali VM kapatma hatası.');
+  } finally {
+    if (btn) btn.textContent = 'Kali Kapat';
+    refreshKaliVmStatus();
+  }
+}
+
 async function init() {
   renderBasket();
   await loadEngagements();
+  refreshKaliVmStatus();
   const st = await fetch('/api/kali/status').then(r => r.json());
   const badge = document.getElementById('statusBadge');
   if (st.status === 'connected') {

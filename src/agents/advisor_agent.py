@@ -1,4 +1,4 @@
-"""RAG-enabled Cybersecurity Expert Advisor Agent (CTF/Lab & Defensive Guidance)."""
+"""Multi-turn RAG-enabled Cybersecurity Expert Advisor Agent (CTF/Lab & Report-Aware)."""
 
 from __future__ import annotations
 
@@ -13,22 +13,24 @@ from src.core.memory import KnowledgeBase
 from src.core.security_guard import PROMPT_INJECTION_GUARD_RULE, SecurityGuard
 
 DEFAULT_ADVISOR_MAX_TOKENS = 8192
+DEFAULT_HISTORY_LIMIT = 14  # Last 10-15 messages passed natively to LLM
+
 ADVISOR_SYSTEM_PROMPT = (
-    "Sen uzman seviyesinde bir siber güvenlik, CTF ve yerel laboratuvar analiz danışmanısın. "
-    "Kullanıcının sorusunu, paylaştığı araç/log/başlık/yapılandırma çıktılarını ve yerel bilgi "
-    "tabanından (RAG) gelen metodoloji bağlamını inceleyerek kısa, net ve doğrudan teknik bir analiz üret.\n"
-    "Odak noktaların:\n"
-    "1) Doğrudan Teknik Analiz: Çıktıdaki kritik göstergeleri, sürüm/yapılandırma bulgularını ve anomalileri özetle.\n"
-    "2) Öncelikli Zafiyet / Risk Hipotezleri: En yüksek etkili zafiyet vektörlerini (OWASP/CWE), kök nedenlerini ve saldırı yüzeyini risk sırasına göre belirt.\n"
-    "3) Adım Adım Kali Terminal Doğrulama Akışı (PoC): Yalnızca teorik açıklama yapma. Yetkili yerel CTF/Lab ortamında bu açıkların gerçekten mevcut ve sömürülebilir olduğunu kanıtlamak için Kali Linux terminalinde sırasıyla çalıştırılacak adımları (Adım 1, Adım 2, Adım 3...) tam komutlarıyla, hangi parametrelerin (IP, port, URL vb.) değiştirileceğiyle ve her adımda ekranda görülmesi gereken beklenen çıktıyla birlikte ver.\n"
-    "Üslup ve kurallar:\n"
-    "- Gereksiz giriş cümleleri, etik/yasal uyarı tekrarları ve uzun savunma/sertleştirme (UFW, php.ini vb.) bölümleri yazma; savunma veya çözüm önerilerini yalnızca kullanıcı özellikle 'savunma', 'çözüm' veya 'sertleştirme' istediğinde ekle.\n"
-    "- Yanıtların tamamen teknik, komut odaklı ve uzman seviyesinde olsun."
+    "Sen yetkili sızma testi, CTF analizi ve yerel laboratuvar çalışmaları için çalışan "
+    "kıdemli bir teknik siber güvenlik asistanısın. Yanıtlarını net, kısa ve profesyonel Türkçe ile ver.\n"
+    "Çalışma ilkelerin:\n"
+    "1) Bağlam Farkındalığı: Önceki sohbet turlarını, yerel bilgi tabanından (RAG) gelen metodolojileri "
+    "ve ekli güvenlik raporu bağlamını (Kural ID, CWE, URL/dosya, önem seviyesi) doğrudan referans alarak yanıtla.\n"
+    "2) Doğrudan Teknik Analiz: Gereksiz giriş cümleleri, tekrarlı etik/yasal uyarılar ve uzun ders niteliğinde "
+    "paragraflar yazma. Doğrudan kök neden, teknik mekanizma, ilgili yapılandırma/kod incelemesi ve "
+    "güvenli doğrulama/analiz adımlarına odaklan.\n"
+    "3) Somut Çıktı: Mümkün olduğunda kısa kod örnekleri, yapılandırma düzeltmeleri, HTTP/log gösterge "
+    "kontrolleri ve adım adım teknik triage listeleri sun; savunma/yama adımlarını net ve uygulanabilir tut."
 )
 
 
 class SecurityAdvisorAgent(BaseAgent):
-    """Provides RAG-augmented technical security guidance using tier='strong'."""
+    """Provides multi-turn, RAG- and report-context-augmented technical security guidance."""
 
     def __init__(
         self,
@@ -50,14 +52,13 @@ class SecurityAdvisorAgent(BaseAgent):
 
     @property
     def role(self) -> str:
-        return "Cybersecurity Expert Advisor & Lab/CTF Technical Mentor"
+        return "Multi-Turn Cybersecurity Expert Advisor & Lab/CTF Technical Assistant"
 
     def _build_rag_context(self, query_text: str, limit: int = 5) -> list[dict[str, Any]]:
         cleaned = query_text.strip()
         if not cleaned:
             return []
 
-        # Try full query first; if empty, probe meaningful keywords
         entries = self.knowledge_base.search(query=cleaned[:200], limit=limit, min_trust=0.5)
         if not entries:
             words = [w for w in cleaned.split() if len(w) >= 3]
@@ -73,19 +74,70 @@ class SecurityAdvisorAgent(BaseAgent):
                     break
         return [entry.model_dump() for entry in entries[:limit]]
 
+    def _format_report_context(self, report_context: dict[str, Any]) -> str:
+        """Redact and isolate verified report findings for safe injection into system context."""
+        report_name = self.security_guard.redact_secrets(
+            str(report_context.get("report_name") or "sec_report")
+        )
+        target = self.security_guard.redact_secrets(str(report_context.get("target") or "-"))
+        raw_findings = report_context.get("findings") or []
+
+        compact_findings: list[dict[str, Any]] = []
+        for item in raw_findings[:30]:
+            if not isinstance(item, dict) or item.get("verified", True) is False:
+                continue
+            compact_findings.append(
+                {
+                    "rule_id": self.security_guard.redact_secrets(str(item.get("rule_id") or "-")),
+                    "severity": str(item.get("severity") or "low").upper(),
+                    "cwe": self.security_guard.redact_secrets(str(item.get("cwe") or "")),
+                    "location": self.security_guard.redact_secrets(
+                        str(
+                            item.get("url")
+                            or item.get("file")
+                            or item.get("component")
+                            or item.get("target")
+                            or "-"
+                        )
+                    ),
+                    "line": item.get("line"),
+                    "message": self.security_guard.redact_secrets(
+                        str(item.get("message") or item.get("description") or "")[:300]
+                    ),
+                }
+            )
+
+        payload = {
+            "report_name": report_name,
+            "target": target,
+            "findings_count": len(compact_findings),
+            "verified_findings": compact_findings,
+        }
+        serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+        return self.security_guard.isolate_untrusted_data(serialized)
+
     @staticmethod
     def _fallback_advisory_response(
         question: str,
         tool_output: str,
         rag_context: list[dict[str, Any]],
+        report_context: dict[str, Any] | None = None,
     ) -> str:
         lines = [
             "### 1) Teknik Analiz ve Gözlemler",
             f"- İncelenen soru: {question}",
         ]
+        if report_context and report_context.get("report_name"):
+            findings = report_context.get("findings") or []
+            lines.append(
+                f"- Ekli rapor bağlamı: `{report_context['report_name']}` ({len(findings)} bulgu)"
+            )
         if tool_output:
             preview = tool_output.strip().splitlines()[:5]
-            lines.append(f"- Sağlanan çıktı özeti ({len(tool_output.splitlines())} satır): " + " | ".join(preview))
+            lines.append(
+                f"- Sağlanan çıktı özeti ({len(tool_output.splitlines())} satır): "
+                + " | ".join(preview)
+            )
         lines.append("")
         lines.append("### 2) Bilgi Tabanı (RAG) Bağlamı")
         if rag_context:
@@ -102,16 +154,27 @@ class SecurityAdvisorAgent(BaseAgent):
                 "### 3) Güvenli Doğrulama ve Savunma Adımları",
                 "- Kapsam doğrulaması (`ScopeGuard`) ve yetkili değişiklik sınırlarını kontrol edin.",
                 "- İlgili servis, başlık ve yapılandırma ayarlarını en az ayrıcalık ilkesine göre gözden geçirin.",
-                "- LLM sunucusuna (OmniRoute) erişim sağlandığında bu sorguyu tekrarlayarak derin analiz alabilirsiniz.",
+                "- LLM sunucusuna (OmniRoute/OpenRouter) erişim sağlandığında bu sorguyu tekrarlayarak derin analiz alabilirsiniz.",
             ]
         )
         return "\n".join(lines)
 
     def execute(self, context: dict[str, Any]) -> AgentResult:
-        question = str(context.get("question") or context.get("message") or context.get("task") or "").strip()
+        question = str(
+            context.get("question") or context.get("message") or context.get("task") or ""
+        ).strip()
         tool_output = str(context.get("tool_output") or "").strip()
         session_id = str(context.get("session_id") or "default").strip() or "default"
         model = context.get("model")
+        report_context: dict[str, Any] | None = (
+            context.get("report_context")
+            if isinstance(context.get("report_context"), dict)
+            else None
+        )
+        history_limit = max(
+            1,
+            min(30, int(context.get("history_limit") or DEFAULT_HISTORY_LIMIT)),
+        )
 
         if not question and not tool_output:
             return AgentResult(
@@ -123,8 +186,11 @@ class SecurityAdvisorAgent(BaseAgent):
                 metadata={"session_id": session_id, "error": "empty_input"},
             )
 
-        effective_question = question or "Sağlanan araç çıktısını analiz et ve savunma önerileri sun."
+        effective_question = question or "Sağlanan araç çıktısını analiz et ve teknik öneriler sun."
         target_label = f"chat:{session_id}"
+        report_context_name = (
+            str(report_context.get("report_name") or "") if report_context else ""
+        )
 
         self.audit_logger.log_event(
             agent_name=self.name,
@@ -134,21 +200,45 @@ class SecurityAdvisorAgent(BaseAgent):
             details={
                 "session_id": session_id,
                 "has_tool_output": bool(tool_output),
+                "report_context_name": report_context_name or None,
                 "question_preview": effective_question[:160],
             },
         )
 
         # 1. Retrieve RAG context from local KnowledgeBase
         rag_query = f"{effective_question} {tool_output[:200]}".strip()
+        if report_context and report_context.get("findings"):
+            top_rules = " ".join(
+                str(f.get("rule_id") or "")
+                for f in report_context["findings"][:5]
+                if isinstance(f, dict)
+            )
+            rag_query = f"{rag_query} {top_rules}".strip()
         rag_context = self._build_rag_context(rag_query, limit=5)
 
-        # 2. Load recent conversation history for this session
-        recent_turns = self.chat_history.get_history(session_id=session_id, limit=6)
-        history_block = [
-            {"role": msg.role, "message": msg.message[:600]} for msg in recent_turns
+        # 2. Load recent multi-turn conversation history (last 10-15 messages, oldest -> newest)
+        recent_turns = self.chat_history.get_history(session_id=session_id, limit=history_limit)
+        history_messages: list[dict[str, str]] = [
+            {
+                "role": msg.role,
+                "content": self.security_guard.redact_secrets(msg.message[:2000]),
+            }
+            for msg in recent_turns
+            if msg.role in {"user", "assistant"} and msg.message.strip()
         ]
 
-        # 3. Compose prompt for tier="strong"
+        # 3. Compose system prompt (with optional isolated report context) and current user prompt
+        system_sections = [ADVISOR_SYSTEM_PROMPT, PROMPT_INJECTION_GUARD_RULE]
+        if report_context:
+            isolated_report = self._format_report_context(report_context)
+            system_sections.append(
+                "### Ekli Güvenlik Raporu Bağlamı (Doğrulanmış Bulgular — İzole Veri)\n"
+                "Kullanıcı bu rapordaki bulgular hakkında soru sorduğunda aşağıdaki doğrulanmış "
+                "kural ID, CWE, konum/URL ve önem seviyelerini doğrudan referans al:\n"
+                f"{isolated_report}"
+            )
+        guarded_system_prompt = "\n\n".join(system_sections)
+
         prompt_sections: list[str] = []
         if rag_context:
             prompt_sections.append(
@@ -168,11 +258,6 @@ class SecurityAdvisorAgent(BaseAgent):
                     indent=2,
                 )
             )
-        if history_block:
-            prompt_sections.append(
-                "### Önceki Sohbet Bağlamı\n"
-                + json.dumps(history_block, ensure_ascii=False, indent=2)
-            )
         prompt_sections.append(
             f"### Kullanıcı Sorusu\n{self.security_guard.redact_secrets(effective_question)}"
         )
@@ -185,38 +270,43 @@ class SecurityAdvisorAgent(BaseAgent):
             )
 
         user_prompt = "\n\n".join(prompt_sections)
-        guarded_system_prompt = f"{ADVISOR_SYSTEM_PROMPT}\n\n{PROMPT_INJECTION_GUARD_RULE}"
 
-        # 4. Call OmniRouteClient with tier="strong"
+        # 4. Call OmniRouteClient with tier="strong" + native multi-turn history
         used_fallback = False
+        model_fallback_used = False
         token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         selected_model = str(
             model or getattr(self.llm_client, "strong_model", "") or "auto"
         )
         try:
             max_tokens = int(context.get("max_tokens") or DEFAULT_ADVISOR_MAX_TOKENS)
-            answer = self.llm_client.chat(
-                system_prompt=guarded_system_prompt,
-                user_prompt=user_prompt,
-                model=model,
-                tier="strong",
-                agent_name=self.name,
-                target=target_label,
-                max_tokens=max_tokens,
-            ).strip()
+            chat_kwargs: dict[str, Any] = {
+                "system_prompt": guarded_system_prompt,
+                "user_prompt": user_prompt,
+                "model": model,
+                "tier": "strong",
+                "agent_name": self.name,
+                "target": target_label,
+                "max_tokens": max_tokens,
+            }
+            if history_messages:
+                chat_kwargs["history_messages"] = history_messages
+
+            answer = self.llm_client.chat(**chat_kwargs).strip()
             token_usage = self._read_last_token_usage()
             last_model_attr = getattr(self.llm_client, "last_model", None)
             if isinstance(last_model_attr, str) and last_model_attr:
                 selected_model = last_model_attr
+            model_fallback_used = bool(getattr(self.llm_client, "last_fallback_used", False))
             if not answer:
                 used_fallback = True
                 answer = self._fallback_advisory_response(
-                    effective_question, safe_tool_output, rag_context
+                    effective_question, safe_tool_output, rag_context, report_context
                 )
         except Exception:
             used_fallback = True
             answer = self._fallback_advisory_response(
-                effective_question, safe_tool_output, rag_context
+                effective_question, safe_tool_output, rag_context, report_context
             )
 
         # 5. Persist both user turn and assistant reply (with secrets redacted)
@@ -244,6 +334,9 @@ class SecurityAdvisorAgent(BaseAgent):
                 "model_tier": "strong",
                 "model": selected_model,
                 "rag_hits": len(rag_context),
+                "history_turns_sent": len(history_messages),
+                "report_context_name": report_context_name or None,
+                "model_fallback_used": model_fallback_used,
                 "total_tokens": token_usage["total_tokens"],
                 "used_fallback": used_fallback,
             },
@@ -260,8 +353,11 @@ class SecurityAdvisorAgent(BaseAgent):
                 "answer": answer,
                 "rag_hits": len(rag_context),
                 "rag_context": rag_context,
+                "history_turns_sent": len(history_messages),
+                "report_context_name": report_context_name or None,
                 "model_tier": "strong",
                 "model": selected_model,
+                "model_fallback_used": model_fallback_used,
                 "token_usage": token_usage,
                 "used_fallback": used_fallback,
             },

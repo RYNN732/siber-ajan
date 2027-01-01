@@ -240,12 +240,20 @@ class RunAnalysisRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """Request payload for the expert cybersecurity advisor chat endpoint."""
+    """Request payload for the multi-turn expert cybersecurity advisor chat endpoint."""
 
     question: str = Field(default="", description="User question or scenario.")
     tool_output: str = Field(default="", description="Optional pasted tool output, headers, or logs.")
     session_id: str = Field(default="default", min_length=1, max_length=64)
     model: Optional[str] = None
+    report_name: Optional[str] = Field(
+        default=None,
+        description="Optional report filename inside reports/ to inject as verified findings context.",
+    )
+    include_latest_report: bool = Field(
+        default=False,
+        description="If true and report_name is omitted, automatically attach the latest .md/.json report.",
+    )
 
 
 class ReportImportRequest(BaseModel):
@@ -1407,6 +1415,30 @@ def create_app(
         chat_store = _get_chat_store()
         client = llm_client or OmniRouteClient(audit_logger=audit_logger)
 
+        report_context: dict[str, Any] | None = None
+        selected_report_name = (request.report_name or "").strip()
+        if not selected_report_name and request.include_latest_report:
+            for item in _list_report_files(reports_path):
+                fname = str(item.get("filename") or "")
+                if fname.lower().endswith((".md", ".json")):
+                    selected_report_name = fname
+                    break
+
+        if selected_report_name:
+            report_file = _safe_resolve_report(reports_path, selected_report_name)
+            if report_file.suffix.lower() not in {".md", ".json"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Sohbet bağlamına yalnızca .md veya .json raporları eklenebilir.",
+                )
+            diff_engine = ReportDiffEngine(security_guard=SecurityGuard())
+            rep_target, rep_findings = diff_engine.load_report_findings(report_file)
+            report_context = {
+                "report_name": report_file.name,
+                "target": rep_target,
+                "findings": rep_findings,
+            }
+
         advisor = SecurityAdvisorAgent(
             llm_client=client,
             audit_logger=audit_logger,
@@ -1419,6 +1451,7 @@ def create_app(
                 "tool_output": request.tool_output,
                 "session_id": request.session_id,
                 "model": request.model,
+                "report_context": report_context,
             }
         )
         if result.status != "SUCCESS":
@@ -1430,8 +1463,11 @@ def create_app(
             "answer": result.metadata.get("answer", result.summary),
             "rag_hits": result.metadata.get("rag_hits", 0),
             "rag_context": result.metadata.get("rag_context", []),
+            "history_turns_sent": result.metadata.get("history_turns_sent", 0),
+            "report_context_name": result.metadata.get("report_context_name"),
             "model_tier": result.metadata.get("model_tier", "strong"),
             "model": result.metadata.get("model", ""),
+            "model_fallback_used": result.metadata.get("model_fallback_used", False),
             "token_usage": result.metadata.get("token_usage", {}),
         }
 
@@ -1448,6 +1484,26 @@ def create_app(
             "count": len(messages),
             "messages": [msg.model_dump() for msg in messages],
             "sessions": sessions,
+        }
+
+    @application.delete("/api/chat/history")
+    def clear_chat_history(
+        session_id: str = Query(..., min_length=1, max_length=64),
+    ) -> dict[str, Any]:
+        audit_logger, _, _ = _get_services()
+        chat_store = _get_chat_store()
+        deleted = chat_store.clear_session(session_id)
+        audit_logger.log_event(
+            agent_name="web_dashboard",
+            action="chat_session_cleared",
+            target=f"chat:{session_id}",
+            status="COMPLETED",
+            details={"session_id": session_id, "deleted_count": deleted},
+        )
+        return {
+            "status": "CLEARED",
+            "session_id": session_id,
+            "deleted_count": deleted,
         }
 
     return application

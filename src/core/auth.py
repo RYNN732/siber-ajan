@@ -151,6 +151,8 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
             return True
         if norm_method == "GET" and norm_path.startswith("/api/chat"):
             return True
+        if norm_method == "DELETE" and norm_path == "/api/chat/history":
+            return True
         return False
 
     return False

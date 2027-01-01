@@ -155,3 +155,19 @@ class ChatHistoryStore:
             return [dict(row) for row in rows]
         finally:
             conn.close()
+
+    def clear_session(self, session_id: str) -> int:
+        """Delete all persisted turns for ``session_id`` and return deleted row count."""
+        clean_id = (session_id or "").strip()
+        if not clean_id:
+            return 0
+        conn = self._connect()
+        try:
+            with conn:
+                cursor = conn.execute(
+                    "DELETE FROM chat_history WHERE session_id = ?",
+                    (clean_id,),
+                )
+                return int(cursor.rowcount)
+        finally:
+            conn.close()

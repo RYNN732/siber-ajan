@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,9 @@ class TestFreeChatImageGeneration:
     def test_generate_image_mocked_success_returns_base64_data_url(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("HF_API_KEY", raising=False)
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "")
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
+        monkeypatch.setenv("HF_API_KEY", "")
         fake_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake_flux_image_bytes"
         captured: dict[str, Any] = {}
 
@@ -80,7 +83,9 @@ class TestFreeChatImageGeneration:
     def test_empty_prompt_returns_400_and_timeout_returns_504(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("HF_API_KEY", raising=False)
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "")
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
+        monkeypatch.setenv("HF_API_KEY", "")
         app = create_app(
             reports_dir=tmp_path / "reports",
             audit_db=tmp_path / "logs" / "audit.db",
@@ -131,6 +136,8 @@ class TestFreeChatImageGeneration:
     def test_huggingface_primary_flux_schnell_and_automatic_pollinations_fallback(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "")
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
         monkeypatch.setenv("HF_API_KEY", "hf_dummy_test_token_12345")
         fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIFfake_hf_flux_schnell_bytes"
         captured_post: dict[str, Any] = {}
@@ -168,6 +175,7 @@ class TestFreeChatImageGeneration:
         body = hf_res.json()
         expected_b64 = base64.b64encode(fake_jpeg).decode("ascii")
         assert body["provider"] == "huggingface"
+        assert body["hf_error"] is None
         assert body["model"] == HF_FLUX_MODEL_NAME
         assert body["width"] == 1024
         assert body["height"] == 1024
@@ -208,4 +216,103 @@ class TestFreeChatImageGeneration:
         fb_body = fb_res.json()
         assert fb_body["provider"] == "pollinations"
         assert fb_body["model"] == "flux"
+        assert fb_body["hf_error"] == "Hugging Face HTTP 429: quota exceeded"
         assert fb_body["image_data_url"].startswith("data:image/png;base64,")
+
+    def test_cloudflare_primary_flux_schnell_json_binary_and_pollinations_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "cf_acc_1234567890abcdef")
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf_token_dummy_secret_98765")
+        monkeypatch.setenv("HF_API_KEY", "")
+
+        fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIFcloudflare_flux_bytes"
+        fake_b64 = base64.b64encode(fake_jpeg).decode("ascii")
+        captured_post: dict[str, Any] = {}
+
+        def _fake_cf_json_post(url: str, **kwargs: Any) -> Any:
+            captured_post["url"] = url
+            captured_post.update(kwargs)
+            payload = json.dumps({"result": {"image": fake_b64}, "success": True}).encode("utf-8")
+            return SimpleNamespace(
+                status_code=200,
+                content=payload,
+                headers={"content-type": "application/json"},
+            )
+
+        monkeypatch.setattr(httpx, "post", _fake_cf_json_post)
+
+        audit_db = tmp_path / "logs" / "audit.db"
+        app = create_app(
+            reports_dir=tmp_path / "reports",
+            audit_db=audit_db,
+            memory_db=tmp_path / "logs" / "memory.db",
+            chat_db=tmp_path / "logs" / "chat_history.db",
+            rate_limit_enabled=False,
+        )
+        client = TestClient(app)
+
+        # 1. Cloudflare JSON result.image base64 response
+        res = client.post(
+            "/api/chat/image",
+            json={"prompt": "cinematic cyberpunk alley in Istanbul", "aspect_ratio": "16:9"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["provider"] == "cloudflare"
+        assert body["model"] == "FLUX.1-schnell"
+        assert body["provider_error"] is None
+        assert body["image_data_url"] == f"data:image/jpeg;base64,{fake_b64}"
+        assert (
+            captured_post["url"]
+            == "https://api.cloudflare.com/client/v4/accounts/cf_acc_1234567890abcdef/ai/run/@cf/black-forest-labs/flux-1-schnell"
+        )
+        assert captured_post["headers"]["Authorization"] == "Bearer cf_token_dummy_secret_98765"
+        assert captured_post["json"] == {"prompt": "cinematic cyberpunk alley in Istanbul", "steps": 6}
+
+        # 2. Cloudflare raw binary image response also supported
+        fake_png = b"\x89PNG\r\n\x1a\ncloudflare_binary_png"
+        monkeypatch.setattr(
+            httpx,
+            "post",
+            lambda *_a, **_kw: SimpleNamespace(
+                status_code=200,
+                content=fake_png,
+                headers={"content-type": "image/png"},
+            ),
+        )
+        bin_res = client.post(
+            "/api/chat/image",
+            json={"prompt": "minimalist geometric emblem", "aspect_ratio": "1:1"},
+        )
+        assert bin_res.status_code == 200
+        assert bin_res.json()["provider"] == "cloudflare"
+        assert bin_res.json()["image_data_url"].startswith("data:image/png;base64,")
+
+        # 3. Cloudflare error -> sets provider_error with real HTTP code + falls back to Pollinations
+        monkeypatch.setattr(
+            httpx,
+            "post",
+            lambda *_a, **_kw: SimpleNamespace(
+                status_code=403,
+                content=b'{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}',
+                headers={"content-type": "application/json"},
+            ),
+        )
+        monkeypatch.setattr(
+            httpx,
+            "get",
+            lambda *_a, **_kw: SimpleNamespace(
+                status_code=200,
+                content=b"\x89PNG\r\n\x1a\npollinations_fb",
+                headers={"content-type": "image/png"},
+            ),
+        )
+        fb_res = client.post(
+            "/api/chat/image",
+            json={"prompt": "fallback landscape", "aspect_ratio": "1:1"},
+        )
+        assert fb_res.status_code == 200
+        fb_body = fb_res.json()
+        assert fb_body["provider"] == "pollinations"
+        assert fb_body["provider_error"] == "Cloudflare HTTP 403: Authentication error"

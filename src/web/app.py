@@ -104,6 +104,10 @@ ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "[::1
 MAX_REQUEST_BODY_BYTES: int = 25 * 1024 * 1024  # 25 MB (supports multipart attachments + base64 images)
 
 POLLINATIONS_IMAGE_BASE_URL: str = "https://image.pollinations.ai/prompt"
+CLOUDFLARE_AI_URL_TEMPLATE: str = (
+    "https://api.cloudflare.com/client/v4/accounts/{account_id}"
+    "/ai/run/@cf/black-forest-labs/flux-1-schnell"
+)
 HF_FLUX_IMAGE_URL: str = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
 HF_FLUX_MODEL_NAME: str = "FLUX.1-schnell"
 IMAGE_ASPECT_RATIO_MAP: dict[str, tuple[int, int]] = {
@@ -2597,12 +2601,176 @@ def create_app(
             b64_val = base64.b64encode(raw_data).decode("ascii")
             return f"data:{mime_val};base64,{b64_val}", mime_val
 
-        # 1. Primary generator: Hugging Face Inference API (FLUX.1-schnell) when HF_API_KEY is set
+        # 1. Primary generator: Cloudflare Workers AI (@cf/black-forest-labs/flux-1-schnell)
+        cf_account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        cf_api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+        provider_error: Optional[str] = None
+        hf_error: Optional[str] = None
+
+        if cf_account_id and cf_api_token:
+            cf_url = CLOUDFLARE_AI_URL_TEMPLATE.format(
+                account_id=quote(cf_account_id, safe="")
+            )
+            try:
+                cf_resp = httpx.post(
+                    cf_url,
+                    headers={
+                        "Authorization": f"Bearer {cf_api_token}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "SiberAjan-FreeChat/3.5",
+                    },
+                    json={"prompt": clean_prompt, "steps": 6},
+                    timeout=60.0,
+                    follow_redirects=True,
+                )
+                cf_status = int(getattr(cf_resp, "status_code", 0) or 0)
+                cf_bytes = bytes(getattr(cf_resp, "content", b"") or b"")
+                cf_ct = str((getattr(cf_resp, "headers", {}) or {}).get("content-type", "") or "")
+
+                if 200 <= cf_status < 300 and cf_bytes:
+                    # 1a. Raw binary image response
+                    if cf_ct.lower().startswith("image/") and len(cf_bytes) <= MAX_GENERATED_IMAGE_BYTES:
+                        data_url, mime = _bytes_to_data_url(cf_bytes, cf_ct)
+                        audit_logger.log_event(
+                            agent_name="free_chat_image",
+                            action="image_generate",
+                            target=HF_FLUX_MODEL_NAME,
+                            status="COMPLETED",
+                            details={
+                                "provider": "cloudflare",
+                                "aspect_ratio": request.aspect_ratio,
+                                "width": width,
+                                "height": height,
+                                "size_bytes": len(cf_bytes),
+                                "mime": mime,
+                            },
+                        )
+                        return {
+                            "image_data_url": data_url,
+                            "prompt": clean_prompt,
+                            "width": width,
+                            "height": height,
+                            "aspect_ratio": request.aspect_ratio,
+                            "model": HF_FLUX_MODEL_NAME,
+                            "provider": "cloudflare",
+                            "provider_error": None,
+                            "hf_error": None,
+                        }
+
+                    # 1b. Cloudflare JSON response: {"result": {"image": "<base64>"}, "success": true}
+                    try:
+                        cf_json = json.loads(cf_bytes.decode("utf-8", errors="replace"))
+                    except Exception:
+                        cf_json = None
+
+                    if isinstance(cf_json, dict) and cf_json.get("success") is True:
+                        res_obj = cf_json.get("result")
+                        raw_b64 = (
+                            str(res_obj.get("image") or "").strip()
+                            if isinstance(res_obj, dict)
+                            else ""
+                        )
+                        if raw_b64:
+                            if raw_b64.startswith("data:image/"):
+                                data_url = raw_b64
+                                mime = raw_b64.split(";")[0].replace("data:", "").strip().lower()
+                            else:
+                                mime = "image/jpeg"
+                                try:
+                                    decoded_head = base64.b64decode(raw_b64[:32], validate=False)
+                                    if decoded_head.startswith(b"\x89PNG\r\n\x1a\n"):
+                                        mime = "image/png"
+                                    elif decoded_head.startswith(b"RIFF") and decoded_head[8:12] == b"WEBP":
+                                        mime = "image/webp"
+                                except Exception:
+                                    mime = "image/jpeg"
+                                data_url = f"data:{mime};base64,{raw_b64}"
+                            audit_logger.log_event(
+                                agent_name="free_chat_image",
+                                action="image_generate",
+                                target=HF_FLUX_MODEL_NAME,
+                                status="COMPLETED",
+                                details={
+                                    "provider": "cloudflare",
+                                    "aspect_ratio": request.aspect_ratio,
+                                    "width": width,
+                                    "height": height,
+                                    "mime": mime,
+                                },
+                            )
+                            return {
+                                "image_data_url": data_url,
+                                "prompt": clean_prompt,
+                                "width": width,
+                                "height": height,
+                                "aspect_ratio": request.aspect_ratio,
+                                "model": HF_FLUX_MODEL_NAME,
+                                "provider": "cloudflare",
+                                "provider_error": None,
+                                "hf_error": None,
+                            }
+
+                raw_cf_msg = ""
+                if cf_bytes:
+                    try:
+                        parsed_cf_err = json.loads(cf_bytes.decode("utf-8", errors="replace"))
+                        if isinstance(parsed_cf_err, dict):
+                            errs = parsed_cf_err.get("errors")
+                            if isinstance(errs, list) and errs and isinstance(errs[0], dict):
+                                raw_cf_msg = str(errs[0].get("message") or errs[0])
+                            else:
+                                raw_cf_msg = str(
+                                    parsed_cf_err.get("error")
+                                    or parsed_cf_err.get("message")
+                                    or ""
+                                )
+                    except Exception:
+                        raw_cf_msg = cf_bytes.decode("utf-8", errors="replace")
+                safe_cf_msg = SecurityGuard().redact_secrets(raw_cf_msg).strip()[:300]
+                provider_error = (
+                    f"Cloudflare HTTP {cf_status}: {safe_cf_msg}"
+                    if safe_cf_msg
+                    else f"Cloudflare HTTP {cf_status} hatası."
+                )
+                audit_logger.log_event(
+                    agent_name="free_chat_image",
+                    action="image_generate_fallback",
+                    target=HF_FLUX_MODEL_NAME,
+                    status="FALLBACK",
+                    details={
+                        "from_provider": "cloudflare",
+                        "to_provider": "pollinations",
+                        "upstream_status": cf_status,
+                        "provider_error": provider_error,
+                    },
+                )
+            except Exception as exc:
+                safe_exc = SecurityGuard().redact_secrets(str(exc)).strip()[:240]
+                provider_error = (
+                    f"Cloudflare hatası ({type(exc).__name__}): {safe_exc}"
+                    if safe_exc
+                    else f"Cloudflare hatası ({type(exc).__name__})"
+                )
+                audit_logger.log_event(
+                    agent_name="free_chat_image",
+                    action="image_generate_fallback",
+                    target=HF_FLUX_MODEL_NAME,
+                    status="FALLBACK",
+                    details={
+                        "from_provider": "cloudflare",
+                        "to_provider": "pollinations",
+                        "error_type": type(exc).__name__,
+                        "provider_error": provider_error,
+                    },
+                )
+
+        # 2. Secondary generator: Hugging Face Inference API (when Cloudflare is not configured)
         hf_api_key = os.getenv("HF_API_KEY", "").strip()
-        if hf_api_key:
+        if not (cf_account_id and cf_api_token) and hf_api_key:
+            hf_target_url = os.getenv("HF_IMAGE_URL", "").strip() or HF_FLUX_IMAGE_URL
             try:
                 hf_resp = httpx.post(
-                    HF_FLUX_IMAGE_URL,
+                    hf_target_url,
                     headers={
                         "Authorization": f"Bearer {hf_api_key}",
                         "Accept": "image/jpeg, image/png, image/*",
@@ -2649,7 +2817,30 @@ def create_app(
                         "aspect_ratio": request.aspect_ratio,
                         "model": HF_FLUX_MODEL_NAME,
                         "provider": "huggingface",
+                        "provider_error": None,
+                        "hf_error": None,
                     }
+
+                raw_hf_msg = ""
+                if hf_bytes:
+                    try:
+                        parsed_err = json.loads(hf_bytes.decode("utf-8", errors="replace"))
+                        if isinstance(parsed_err, dict):
+                            raw_hf_msg = str(
+                                parsed_err.get("error")
+                                or parsed_err.get("message")
+                                or parsed_err.get("detail")
+                                or ""
+                            )
+                    except Exception:
+                        raw_hf_msg = hf_bytes.decode("utf-8", errors="replace")
+                safe_hf_msg = SecurityGuard().redact_secrets(raw_hf_msg).strip()[:300]
+                hf_error = (
+                    f"Hugging Face HTTP {hf_status}: {safe_hf_msg}"
+                    if safe_hf_msg
+                    else f"Hugging Face HTTP {hf_status} hatası."
+                )
+                provider_error = hf_error
                 audit_logger.log_event(
                     agent_name="free_chat_image",
                     action="image_generate_fallback",
@@ -2659,9 +2850,17 @@ def create_app(
                         "from_provider": "huggingface",
                         "to_provider": "pollinations",
                         "upstream_status": hf_status,
+                        "hf_error": hf_error,
                     },
                 )
             except Exception as exc:
+                safe_exc = SecurityGuard().redact_secrets(str(exc)).strip()[:240]
+                hf_error = (
+                    f"Hugging Face hatası ({type(exc).__name__}): {safe_exc}"
+                    if safe_exc
+                    else f"Hugging Face hatası ({type(exc).__name__})"
+                )
+                provider_error = hf_error
                 audit_logger.log_event(
                     agent_name="free_chat_image",
                     action="image_generate_fallback",
@@ -2671,6 +2870,7 @@ def create_app(
                         "from_provider": "huggingface",
                         "to_provider": "pollinations",
                         "error_type": type(exc).__name__,
+                        "hf_error": hf_error,
                     },
                 )
 
@@ -2778,6 +2978,8 @@ def create_app(
             "aspect_ratio": request.aspect_ratio,
             "model": clean_model,
             "provider": "pollinations",
+            "provider_error": provider_error,
+            "hf_error": hf_error,
             "seed": seed,
         }
 

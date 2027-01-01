@@ -4341,11 +4341,16 @@
               ? "webp"
               : "jpg";
           const downloadName = `siber_ajan_${(data.model || "flux").replace(/[^a-z0-9_-]/gi, "")}_${Date.now()}.${ext}`;
+          const providerTag = data.provider ? ` · ${data.provider}` : "";
+          const fallbackErr = data.provider_error || data.hf_error || "";
+          const fallbackWarnHtml = fallbackErr
+            ? `<div style="margin-top:8px; padding:6px 10px; border-radius:6px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); color:#fcd34d; font-size:0.78rem;">⚠ ${escapeHtml(fallbackErr)} → Pollinations yedeği kullanıldı.</div>`
+            : "";
           const imgBubble = document.createElement("div");
           imgBubble.className = "chat-msg assistant";
           imgBubble.innerHTML = `
             <div class="chat-meta">
-              <span>Görsel Üretici · ${escapeHtml(data.model || "flux")} (${escapeHtml(data.width)}x${escapeHtml(data.height)})</span>
+              <span>Görsel Üretici · ${escapeHtml(data.model || "flux")}${escapeHtml(providerTag)} (${escapeHtml(data.width)}x${escapeHtml(data.height)})</span>
             </div>
             <div style="margin-top:6px;">
               <img
@@ -4353,6 +4358,7 @@
                 alt="${escapeHtml(data.prompt || prompt)}"
                 style="max-width:100%; max-height:520px; border-radius:8px; border:1px solid var(--border); display:block;"
               />
+              ${fallbackWarnHtml}
               <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
                 <a
                   href="${data.image_data_url}"
@@ -4360,7 +4366,7 @@
                   class="btn-secondary"
                   style="text-decoration:none; display:inline-block; padding:5px 12px; font-size:0.82rem;"
                 >İndir</a>
-                <span class="muted" style="font-size:0.78rem;">${escapeHtml(data.width)}×${escapeHtml(data.height)} · ${escapeHtml(data.model || "flux")}</span>
+                <span class="muted" style="font-size:0.78rem;">${escapeHtml(data.width)}×${escapeHtml(data.height)} · ${escapeHtml(data.model || "flux")}${escapeHtml(providerTag)}</span>
               </div>
             </div>
           `;
@@ -4368,8 +4374,14 @@
           thread.scrollTop = thread.scrollHeight;
         }
         if (alertBox) {
-          alertBox.className = "alert show success";
-          alertBox.textContent = `Görsel başarıyla üretildi (${data.width}x${data.height} · ${data.model || "flux"}).`;
+          const fallbackErr = data.provider_error || data.hf_error || "";
+          if (fallbackErr) {
+            alertBox.className = "alert show error";
+            alertBox.textContent = `${fallbackErr} — Yedek olarak Pollinations (${data.width}x${data.height}) kullanıldı.`;
+          } else {
+            alertBox.className = "alert show success";
+            alertBox.textContent = `Görsel başarıyla üretildi (${data.width}x${data.height} · ${data.model || "flux"}${data.provider ? ` / ${data.provider}` : ""}).`;
+          }
         }
       } catch (err) {
         if (alertBox) {

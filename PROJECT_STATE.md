@@ -2,14 +2,14 @@
 
 ## Mevcut Sürüm ve Genel Durum
 
-- **Aktif Sürüm:** **Siber Ajan v3.4.0**
-- **Test Durumu:** **`180 / 180 passed`** (`pytest tests -v`, self-audit dahil **0 High / 0 Medium** bulgu)
+- **Aktif Sürüm:** **Siber Ajan v3.5.0**
+- **Test Durumu:** **`191 / 191 passed`** (`pytest tests -v`, self-audit dahil **0 High / 0 Medium** bulgu)
 - **Canlı Lab Doğrulaması:** **OWASP Juice Shop** hedefi üzerinde canlı lab senaryoları (web/API analizi, orkestratör uzman yönlendirmesi, Kali Lab köprüsü ve bilgi tabanı entegrasyonu) başarıyla doğrulandı.
 - **Yayın / Güvenlik Durumu:** Yerel-öncelikli (`127.0.0.1:8000`), RBAC (`viewer`/`analyst`/`admin`), kriptografik hash-zincirli `AuditLogger`, hız sınırı, DNS Rebinding koruması ve otomatik secret maskeleme aktif.
 
 ---
 
-## Tamamlanan Fazlar (v3.2 – v3.4 Yol Haritası)
+## Tamamlanan Fazlar (v3.2 – v3.5 Yol Haritası)
 
 ### v1 & v2 Temeli (Tamamlandı)
 - **V1 (Aşama 3–16):** `ScopeGuard`, `AuditLogger`, `OmniRouteClient`, `ToolRegistry`, SAST (`CodeSecurityScanner`), `PassiveReportParser`, `ConfigHardeningAuditor`, `CloudContainerAuditor`, `ForensicsArtifactAnalyzer`, `OSSecurityAuditor`, `DependencySupplyChainAuditor` (SBOM), `OrchestratorAgent` (`full-audit`), `KnowledgeBase` (SQLite+FTS5 + `kb_seeder`), `SecurityAdvisorAgent`, `ChatHistoryStore`, FastAPI yerel yönetim paneli (`--web`).
@@ -43,7 +43,20 @@
 - **Faz 6 — Vaka Sepeti (Evidence Basket) & Rapor Hedef Alanı Normalizasyonu (v3.4):**
   - `kali_router.py` (`/api/kali/ui`) üzerinde birden fazla tarama çıktısını `sessionStorage` (`siber_ajan_evidence_basket`) içinde biriktiren **Vaka Sepeti** paneli (`#addToBasketBtn`, `#clearBasketBtn`, `#sendBasketToChatBtn`) eklendi; tüm sepet düzenli başlıklarla (`--- [1] tool | target | command ---`) birleştirilip gerçek hedef bilgisiyle tek tıkla Uzman Sohbet'e aktarılıyor.
   - `src/web/static/index.html` üzerinde Kali Lab'dan gelen gerçek `target` değeri aktif Uzman Sohbet oturumuyla (`siber_ajan_chat_targets`) ilişkilendirildi ve `src/web/app.py` (`POST /api/reports/export`) içinde `chat-...` oturum kimlikleri / `default` / boş değerler `Belirtilmedi` olarak normalize edildi.
-  - Tam test paketi **`180 / 180 passed`** (`tests/test_phase5_workflow.py` + `tests/test_phase6_evidence_basket.py` dahil, **0 High / 0 Medium** self-audit) ile doğrulandı.
+
+### v3.5 Faz 7, Faz 8 & Faz 9 (Tamamlandı ve Doğrulandı)
+- **Faz 7 — İstek İptal Etme (`AbortController`), Akıllı Zaman Aşımı & Dinamik Rapor Sürümü (v3.5):**
+  - `src/web/static/index.html` içinde hem Uzman Sohbet (`#cancelChatBtn`) hem izole Serbest Sohbet (`#cancelFreeChatBtn`) için `AbortController` anlık iptal butonu, 120 sn üst zaman aşımı ve UI kilidini önleyen `finally` temizliği eklendi.
+  - `src/core/llm_client.py` üzerinde açık `openai.Timeout` (`connect=10s`, `read=90s`, `max_retries=0`) + `is_timeout_error()` tanımlandı; `src/web/app.py` sohbet/orkestrasyon uç noktalarına kontrollü `504 Gateway Timeout` + `AuditLogger` (`TIMEOUT`) eklendi.
+  - Merkezi `APP_VERSION = "3.5.0"` sabiti ile `/api/health` ve `POST /api/reports/export` (MD + HTML) sürüm damgaları dinamik hale getirildi (`tests/test_phase7_resilience.py`).
+- **Faz 8 — Kalıcı Vaka Yönetimi (SQLite Engagement Manager — v3.5):**
+  - `src/core/engagement_manager.py`: `logs/engagements.db` üzerinde parametreli SQL, `PRAGMA foreign_keys = ON` (`ON DELETE CASCADE`) ve `SecurityGuard.redact_secrets()` maskelemesiyle `engagements` ve `engagement_evidences` tabloları oluşturuldu.
+  - `src/web/app.py` & `src/core/auth.py`: RBAC korumalı `/api/engagements` ve `/api/engagements/{id}/evidences` CRUD uç noktaları eklendi (`viewer` okuma, `analyst`/`admin` tam yönetim).
+  - `kali_router.py` & `src/web/static/index.html`: `/api/kali/ui` Vaka Sepeti üstüne `#engagementSelect` ve **"+ Yeni Vaka"** eklendi; vaka seçiliyse kanıtlar SQLite'a kaydediliyor, seçili değilse `sessionStorage` akışı korunuyor ve gerçek hedef `localStorage` üzerinden sunucu yeniden başlasa bile saklanıyor (`tests/test_phase8_engagements.py`).
+- **Faz 9 — Pasif CVE & CVSS Zenginleştirici (NIST NVD 2.0 API — v3.5):**
+  - `src/core/cve_enricher.py`: `extract_software_versions()`, `lookup_nvd_cves()` (pasif HTTPS GET, `timeout=10s`, isteğe bağlı `NVD_API_KEY`, 1 saatlik TTL önbellek, çökmeden ağ/429 uyarısı) ve `enrich_output_with_cves()` eklendi.
+  - `POST /api/cve/enrich` (`viewer`/`analyst`/`admin` + `AuditLogger`) ve Kali Lab `#enrichCveBtn` / `#cveResultCard` / **"CVE Özetini Vaka Sepetine Ekle"** entegrasyonu eklendi (`tests/test_phase9_cve_enricher.py`).
+  - Tam test paketi **`191 / 191 passed`** (**0 High / 0 Medium** self-audit, Serbest Sohbet izolasyonu ve `kali_bridge.py` güvenlik kuralları korundu) ile doğrulandı.
 
 ---
 
@@ -59,12 +72,12 @@ siber-ajan/
 ├── knowledge_base/              # Yerleşik metodolojiler (.md) + kategorize kullanıcı kartları
 ├── src/
 │   ├── main.py                  # CLI + --web (127.0.0.1:8000)
-│   ├── core/                    # audit, auth, attachments, chat_history, free_chat, job_manager, kb_seeder, knowledge_manager, llm_client, memory, notifier, policy, progress_tracker, scheduler, scope, security_guard
+│   ├── core/                    # audit, auth, attachments, chat_history, cve_enricher, engagement_manager, free_chat, job_manager, kb_seeder, knowledge_manager, llm_client, memory, notifier, policy, progress_tracker, scheduler, scope, security_guard
 │   ├── tools/                   # code_scanner, dependency_scanner, dependency_auditor, config_auditor, cloud_auditor, os_hardening_auditor, forensics_analyzer, report_parser, report_importer, defense_tools, defense_runner
 │   ├── agents/                  # orchestrator, specialist_agents (10 profil), advisor_agent, verification_agent, reporting_agent, code_agent, analysis_agent, forensics_agent, os_agent
 │   ├── reporting/               # pdf_exporter, sarif_exporter, diff_engine, analytics, compliance_mapper, impact_remediation
 │   └── web/                     # app.py (FastAPI) & static/index.html (koyu tema tek sayfa panel + KaTeX)
-└── tests/                       # 180 pytest testi (tamamı yeşil)
+└── tests/                       # 191 pytest testi (tamamı yeşil)
 ```
 
 ---
@@ -72,7 +85,7 @@ siber-ajan/
 ## Doğrulama Komutları
 
 ```powershell
-# Tam test paketi (180 passed)
+# Tam test paketi (191 passed)
 .\.venv\Scripts\pytest.exe tests -v
 
 # Yerel Yönetim Paneli (http://127.0.0.1:8000 ve /api/kali/ui)

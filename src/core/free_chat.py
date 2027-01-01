@@ -10,6 +10,7 @@ import inspect
 import os
 from typing import Any
 
+from src.core.attachments import normalize_chat_attachments
 from src.core.audit import AuditLogger
 from src.core.chat_history import ChatHistoryStore
 from src.core.llm_client import OmniRouteClient
@@ -109,7 +110,17 @@ def list_available_models(llm_client: OmniRouteClient) -> dict[str, Any]:
         source = "env_fallback"
 
     combined: list[str] = []
-    prioritized = [free_model, *remote_models, *env_candidates] if free_model else [*remote_models, *env_candidates]
+    gemini_model = (
+        str(getattr(llm_client, "gemini_vision_model", "") or "").strip()
+        if getattr(llm_client, "gemini_configured", False)
+        else ""
+    )
+    prioritized = [
+        *( [free_model] if free_model else [] ),
+        *( [gemini_model] if gemini_model else [] ),
+        *remote_models,
+        *env_candidates,
+    ]
     for m in prioritized:
         if m and m not in combined:
             combined.append(m)
@@ -144,25 +155,40 @@ class FreeChatService:
     def send_message(
         self,
         *,
-        message: str,
+        message: str = "",
         session_id: str | None = None,
         model: str | None = None,
         system_prompt: str | None = None,
         history_limit: int | None = None,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Send a multi-turn general chat message without RAG, ScopeGuard, or report context."""
+        text_docs, image_items, attachment_names = normalize_chat_attachments(attachments)
         clean_message = str(message or "").strip()
-        if not clean_message:
-            raise ValueError("Mesaj içeriği boş olamaz.")
+        if not clean_message and not attachment_names:
+            raise ValueError("Mesaj içeriği veya en az bir dosya/görsel eki gereklidir.")
+        effective_message = (
+            clean_message or "Eklenen dosya ve görselleri incele ve açıkla."
+        )
 
         norm_session = normalize_free_session_id(session_id)
         custom_prompt = str(system_prompt or "").strip()
         active_system_prompt = custom_prompt or DEFAULT_FREE_CHAT_SYSTEM_PROMPT
         explicit_model = str(model or "").strip()
         env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
-        primary_model = explicit_model or env_free_model or resolve_free_chat_default_model(self.llm_client)
+        gemini_vision = (
+            str(getattr(self.llm_client, "gemini_vision_model", "") or "").strip()
+            if (image_items and getattr(self.llm_client, "gemini_configured", False))
+            else ""
+        )
+        primary_model = (
+            explicit_model
+            or gemini_vision
+            or env_free_model
+            or resolve_free_chat_default_model(self.llm_client)
+        )
 
-        # Build deduplicated candidate chain: primary -> FALLBACK_MODELS -> STRONG/FAST fallback
+        # Build deduplicated candidate chain: primary -> (gemini vision if images) -> FALLBACK_MODELS -> STRONG/FAST
         candidate_models: list[str] = []
         raw_fallbacks = list(getattr(self.llm_client, "fallback_models", []) or [])
         if not raw_fallbacks:
@@ -171,12 +197,27 @@ class FreeChatService:
                 raw_fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()]
         for cand in (
             primary_model,
+            gemini_vision,
+            env_free_model,
             *raw_fallbacks,
             str(getattr(self.llm_client, "strong_model", "") or "").strip(),
             str(getattr(self.llm_client, "fast_model", "") or "").strip(),
         ):
             if cand and cand not in candidate_models:
                 candidate_models.append(cand)
+
+        prompt_parts = [effective_message]
+        if text_docs:
+            doc_chunks: list[str] = []
+            for doc in text_docs:
+                doc_chunks.append(
+                    f"--- Eklenen Dosya: {doc['filename']} ---\n{doc['extracted_text']}"
+                )
+            prompt_parts.append("\n\n".join(doc_chunks))
+        if image_items:
+            img_names = ", ".join(item["filename"] for item in image_items)
+            prompt_parts.append(f"[Eklenen Görseller: {img_names}]")
+        composed_user_prompt = "\n\n".join(prompt_parts)
 
         limit = max(
             1,
@@ -208,7 +249,7 @@ class FreeChatService:
                 continue
             chat_kwargs: dict[str, Any] = {
                 "system_prompt": active_system_prompt,
-                "user_prompt": clean_message,
+                "user_prompt": composed_user_prompt,
                 "model": candidate,
                 "tier": None,
                 "agent_name": "free_chat",
@@ -216,6 +257,8 @@ class FreeChatService:
             }
             if history_messages:
                 chat_kwargs["history_messages"] = history_messages
+            if image_items:
+                chat_kwargs["image_blocks"] = image_items
 
             try:
                 raw_reply = self.llm_client.chat(**chat_kwargs)
@@ -271,10 +314,16 @@ class FreeChatService:
             else {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         )
 
+        stored_user_message = effective_message
+        if attachment_names:
+            stored_user_message = (
+                f"{effective_message}\n[Ekler ({len(attachment_names)}): {', '.join(attachment_names)}]"
+            )
+
         self.chat_history.add_message(
             session_id=norm_session,
             role="user",
-            message=clean_message,
+            message=stored_user_message,
             model=selected_model,
             total_tokens=token_usage["prompt_tokens"],
         )
@@ -298,6 +347,7 @@ class FreeChatService:
                     "fallback_used": fallback_used,
                     "history_turns_sent": len(history_messages),
                     "custom_system_prompt_used": bool(custom_prompt),
+                    "attachments_count": len(attachment_names),
                     "total_tokens": token_usage["total_tokens"],
                 },
             )
@@ -310,5 +360,7 @@ class FreeChatService:
             "model_fallback_used": fallback_used,
             "history_turns_sent": len(history_messages),
             "custom_system_prompt_used": bool(custom_prompt),
+            "attachments_count": len(attachment_names),
+            "attachment_names": attachment_names,
             "token_usage": token_usage,
         }

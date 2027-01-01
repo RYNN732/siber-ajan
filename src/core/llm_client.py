@@ -13,6 +13,8 @@ from src.core.audit import AuditLogger
 ModelTier = Literal["fast", "strong"]
 DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TIMEOUT_SECONDS = 45.0
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash"
 
 
 def _extract_token_usage(response: Any) -> dict[str, int]:
@@ -104,6 +106,9 @@ class OmniRouteClient:
         strong_model: str | None = None,
         fallback_models: list[str] | str | None = None,
         timeout_seconds: float | None = None,
+        gemini_api_key: str | None = None,
+        gemini_vision_model: str | None = None,
+        gemini_base_url: str | None = None,
         audit_logger: AuditLogger | None = None,
         default_max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
@@ -113,6 +118,19 @@ class OmniRouteClient:
         self.default_model = default_model or os.getenv("DEFAULT_MODEL", "auto")
         self.fast_model = fast_model or os.getenv("FAST_MODEL") or self.default_model
         self.strong_model = strong_model or os.getenv("STRONG_MODEL") or self.default_model
+        self.gemini_api_key = (
+            gemini_api_key
+            if gemini_api_key is not None
+            else os.getenv("GEMINI_API_KEY", "")
+        ).strip()
+        self.gemini_vision_model = (
+            gemini_vision_model
+            or os.getenv("GEMINI_VISION_MODEL", DEFAULT_GEMINI_VISION_MODEL)
+        ).strip() or DEFAULT_GEMINI_VISION_MODEL
+        self.gemini_base_url = (
+            gemini_base_url
+            or os.getenv("GEMINI_BASE_URL", DEFAULT_GEMINI_BASE_URL)
+        ).strip() or DEFAULT_GEMINI_BASE_URL
         self.fallback_models: list[str] = (
             _parse_fallback_models(fallback_models)
             if fallback_models is not None
@@ -146,6 +164,48 @@ class OmniRouteClient:
             base_url=self.base_url,
             api_key=self.api_key,
             timeout=self.timeout_seconds,
+        )
+        self.gemini_client: Any = (
+            OpenAI(
+                base_url=self.gemini_base_url,
+                api_key=self.gemini_api_key,
+                timeout=self.timeout_seconds,
+            )
+            if self.gemini_api_key
+            else None
+        )
+
+    @property
+    def gemini_configured(self) -> bool:
+        return bool(self.gemini_api_key and self.gemini_client is not None)
+
+    @staticmethod
+    def _build_user_content(
+        user_prompt: str,
+        image_blocks: list[dict[str, Any]] | None = None,
+    ) -> str | list[dict[str, Any]]:
+        """Build plain string or OpenAI-compatible multimodal content array when images are present."""
+        if not image_blocks:
+            return user_prompt
+
+        parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+        for item in image_blocks:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "image_url" and isinstance(item.get("image_url"), dict):
+                url = str(item["image_url"].get("url") or "").strip()
+            else:
+                url = str(item.get("image_data_uri") or item.get("url") or "").strip()
+            if url:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        return parts if len(parts) > 1 else user_prompt
+
+    def _is_gemini_model(self, model_name: str) -> bool:
+        low = model_name.strip().lower()
+        return (
+            low.startswith("gemini-")
+            or low == self.gemini_vision_model.lower()
+            or low.startswith("models/gemini-")
         )
 
     def resolve_model(
@@ -186,11 +246,12 @@ class OmniRouteClient:
         target: str = "llm",
         max_tokens: int | None = None,
         history_messages: list[dict[str, str]] | None = None,
+        image_blocks: list[dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> str:
-        """Send a single- or multi-turn chat request with automatic fallback model failover."""
+        """Send a single- or multi-turn (optionally multimodal) chat request with fallback chain."""
         resolved_max_tokens = self.default_max_tokens if max_tokens is None else max_tokens
-        messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         if history_messages:
             for item in history_messages:
                 if not isinstance(item, dict):
@@ -199,9 +260,22 @@ class OmniRouteClient:
                 content_val = str(item.get("content") or "")
                 if role in {"user", "assistant"} and content_val:
                     messages.append({"role": role, "content": content_val})
-        messages.append({"role": "user", "content": user_prompt})
+        messages.append(
+            {
+                "role": "user",
+                "content": self._build_user_content(user_prompt, image_blocks=image_blocks),
+            }
+        )
 
         model_chain = self.build_model_chain(model=model, tier=tier)
+        if image_blocks and self.gemini_configured:
+            if not model or self._is_gemini_model(model):
+                if self.gemini_vision_model in model_chain:
+                    model_chain.remove(self.gemini_vision_model)
+                model_chain.insert(0, self.gemini_vision_model)
+            elif self.gemini_vision_model not in model_chain:
+                model_chain.append(self.gemini_vision_model)
+
         self.last_attempted_models = []
         self.last_fallback_used = False
         last_error: Exception | None = None
@@ -210,8 +284,10 @@ class OmniRouteClient:
 
         for idx, candidate_model in enumerate(model_chain):
             self.last_attempted_models.append(candidate_model)
+            use_gemini_direct = self.gemini_configured and self._is_gemini_model(candidate_model)
+            active_sdk_client = self.gemini_client if use_gemini_direct else self.client
             try:
-                response = self.client.chat.completions.create(
+                response = active_sdk_client.chat.completions.create(
                     model=candidate_model,
                     messages=messages,
                     max_tokens=resolved_max_tokens,

@@ -145,6 +145,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
                 "/api/analyze/start",
                 "/api/reports/import",
                 "/api/reports/import/start",
+                "/api/attachments/parse",
                 "/api/chat",
                 "/api/chat/free",
             }

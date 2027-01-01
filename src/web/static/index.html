@@ -786,6 +786,96 @@
       color: #7dd3fc;
     }
 
+    .attach-dropzone {
+      border: 1px dashed rgba(148, 163, 184, 0.4);
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: rgba(15, 23, 42, 0.45);
+      margin-bottom: 12px;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .attach-dropzone.dragover {
+      border-color: #38bdf8;
+      background: rgba(56, 189, 248, 0.12);
+    }
+
+    .attach-dropzone-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .attach-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .attach-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--text-main);
+      max-width: 260px;
+    }
+
+    .attach-thumb {
+      width: 24px;
+      height: 24px;
+      object-fit: cover;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .attach-ext-badge {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    .attach-chip-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .attach-remove-btn {
+      background: transparent;
+      border: none;
+      color: #fca5a5;
+      cursor: pointer;
+      font-size: 0.95rem;
+      line-height: 1;
+      padding: 0 2px;
+      flex-shrink: 0;
+    }
+
+    .attach-msg-badge {
+      margin-top: 6px;
+      display: inline-block;
+      font-size: 0.78rem;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: #bae6fd;
+    }
+
     .diff-card .num {
       font-size: 1.5rem;
       font-weight: 700;
@@ -1138,6 +1228,20 @@
           <label for="chat-tool-output">Araç Çıktısı / HTTP Başlıkları / Log (İsteğe bağlı)</label>
           <textarea id="chat-tool-output" placeholder="İsteğe bağlı olarak Nmap, OWASP ZAP, HTTP başlığı veya log çıktısı yapıştırın..."></textarea>
         </div>
+        <div id="chat-attach-dropzone" class="attach-dropzone">
+          <div class="attach-dropzone-bar">
+            <span class="muted">Dosya veya ekran görüntüsü ekleyin (sürükle-bırak · PNG/JPG/WEBP, PDF/DOCX, kod/log — maks. 10 MB)</span>
+            <button type="button" class="btn-secondary" id="chat-attach-btn">Dosya / Görsel Ekle</button>
+            <input
+              type="file"
+              id="chat-attach-input"
+              multiple
+              style="display:none;"
+              accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md,.log,.json,.xml,.csv,.yaml,.yml,.py,.c,.cpp,.cs,.java,.js,.ts,.html,.sql,.sh,.ps1"
+            />
+          </div>
+          <div id="chat-attach-chips" class="attach-chips"></div>
+        </div>
         <button type="submit" class="btn" id="chat-submit-btn">Danışmana Sor</button>
       </form>
       <div id="chat-alert" class="alert"></div>
@@ -1179,6 +1283,20 @@
         <div style="margin-bottom:10px;">
           <label for="free-chat-input">Mesaj <span class="muted">(Gönder: Enter · Yeni satır: Shift+Enter)</span></label>
           <textarea id="free-chat-input" rows="3" placeholder="Herhangi bir konuda soru sorun veya sohbet başlatın..."></textarea>
+        </div>
+        <div id="free-attach-dropzone" class="attach-dropzone">
+          <div class="attach-dropzone-bar">
+            <span class="muted">Görsel veya belge ekleyin (sürükle-bırak · PNG/JPG/WEBP, PDF/DOCX, kod/metin — maks. 10 MB)</span>
+            <button type="button" class="btn-secondary" id="free-attach-btn">Dosya / Görsel Ekle</button>
+            <input
+              type="file"
+              id="free-attach-input"
+              multiple
+              style="display:none;"
+              accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md,.log,.json,.xml,.csv,.yaml,.yml,.py,.c,.cpp,.cs,.java,.js,.ts,.html,.sql,.sh,.ps1"
+            />
+          </div>
+          <div id="free-attach-chips" class="attach-chips"></div>
         </div>
         <div style="display:flex; gap:10px; align-items:center;">
           <button type="submit" class="btn" id="free-chat-submit-btn">Gönder</button>
@@ -2055,17 +2173,19 @@
           return;
         }
         thread.innerHTML = data.messages
-          .map(
-            (msg) => `
+          .map((msg) => {
+            const { bodyText, attachBadge } = splitAttachmentNote(msg.message);
+            return `
           <div class="chat-bubble ${escapeHtml(msg.role)}">
             <div class="memory-header">
               <span class="pill ${msg.role === "user" ? "pill-info" : "pill-ok"}">${msg.role === "user" ? "Kullanıcı" : "Uzman Danışman"}</span>
               <span class="muted">${escapeHtml(msg.created_at)}${msg.model ? " · " + escapeHtml(msg.model) : ""}</span>
             </div>
-            <pre>${escapeHtml(msg.message)}</pre>
+            <pre>${escapeHtml(bodyText)}</pre>
+            ${attachBadge ? `<div class="attach-msg-badge">${escapeHtml(attachBadge)}</div>` : ""}
             ${msg.tool_output ? `<div class="muted" style="margin-top:6px;">[Ekli Çıktı: ${msg.tool_output.length} karakter]</div>` : ""}
-          </div>`
-          )
+          </div>`;
+          })
           .join("");
         thread.scrollTop = thread.scrollHeight;
       } catch (err) {
@@ -2431,6 +2551,7 @@
             session_id: sessionId,
             report_name: reportName,
             include_latest_report: includeLatest,
+            attachments: advisorAttachManager.getItems(),
           }),
         });
         const data = await res.json();
@@ -2440,12 +2561,14 @@
         } else {
           document.getElementById("chat-question").value = "";
           document.getElementById("chat-tool-output").value = "";
+          advisorAttachManager.clear();
           const ctxInfo = data.report_context_name ? `, Rapor Bağlamı: ${data.report_context_name}` : "";
           const histInfo = `, Hafıza: ${data.history_turns_sent || 0} mesaj`;
+          const attInfo = data.attachments_count ? `, Ekler: ${data.attachments_count}` : "";
           const fbInfo = data.model_fallback_used ? " [Yedek Model]" : "";
           alertBox.className = "alert show success";
           alertBox.textContent =
-            `Yanıt üretildi (Model: ${data.model || data.model_tier}${fbInfo}, RAG: ${data.rag_hits}${histInfo}${ctxInfo}).`;
+            `Yanıt üretildi (Model: ${data.model || data.model_tier}${fbInfo}, RAG: ${data.rag_hits}${histInfo}${attInfo}${ctxInfo}).`;
           loadChatHistory();
           loadStatus();
         }
@@ -2797,6 +2920,154 @@
       loadChatReportOptions();
     });
 
+    // --- Shared Multimodal Attachment Manager (Uzman Sohbet & Serbest Sohbet) ---
+    function splitAttachmentNote(rawMessage) {
+      const text = String(rawMessage || "");
+      const m = text.match(/\n(\[Ekler \(\d+\): [^\n]+\])$/);
+      if (!m) {
+        return { bodyText: text, attachBadge: "" };
+      }
+      return {
+        bodyText: text.slice(0, m.index),
+        attachBadge: m[1],
+      };
+    }
+
+    function createAttachmentManager({ dropzoneId, buttonId, inputId, chipsId, alertId }) {
+      let items = [];
+      const dropzone = document.getElementById(dropzoneId);
+      const button = document.getElementById(buttonId);
+      const input = document.getElementById(inputId);
+      const chipsEl = document.getElementById(chipsId);
+      const alertEl = document.getElementById(alertId);
+
+      function renderChips() {
+        if (!chipsEl) return;
+        if (items.length === 0) {
+          chipsEl.innerHTML = "";
+          return;
+        }
+        chipsEl.innerHTML = items
+          .map((att, idx) => {
+            const isImg = att.kind === "image" && typeof att.image_data_uri === "string" && att.image_data_uri.startsWith("data:image/");
+            const preview = isImg
+              ? `<img class="attach-thumb" src="${escapeHtml(att.image_data_uri)}" alt="${escapeHtml(att.filename)}" />`
+              : `<span class="attach-ext-badge">${escapeHtml(att.extension || "FILE")}</span>`;
+            return `
+              <span class="attach-chip" title="${escapeHtml(att.summary || att.filename)}">
+                ${preview}
+                <span class="attach-chip-name">${escapeHtml(att.filename)}</span>
+                <button type="button" class="attach-remove-btn" data-remove-idx="${idx}" aria-label="Eki kaldır">&times;</button>
+              </span>`;
+          })
+          .join("");
+        chipsEl.querySelectorAll(".attach-remove-btn").forEach((rmBtn) => {
+          rmBtn.addEventListener("click", () => {
+            const idx = Number(rmBtn.getAttribute("data-remove-idx"));
+            if (!Number.isNaN(idx)) {
+              items.splice(idx, 1);
+              renderChips();
+            }
+          });
+        });
+      }
+
+      async function handleFiles(fileList) {
+        const files = Array.from(fileList || []);
+        if (files.length === 0) return;
+        if (items.length + files.length > 5) {
+          if (alertEl) {
+            alertEl.className = "alert show error";
+            alertEl.textContent = "Tek mesajda en fazla 5 ek yüklenebilir.";
+          }
+          return;
+        }
+        const formData = new FormData();
+        files.forEach((f) => formData.append("files", f, f.name));
+        if (button) {
+          button.disabled = true;
+          button.textContent = "Yükleniyor...";
+        }
+        try {
+          const res = await fetch("/api/attachments/parse", {
+            method: "POST",
+            body: formData,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (alertEl) {
+              alertEl.className = "alert show error";
+              alertEl.textContent = `Ek hatası: ${data.detail || "Dosya ayrıştırılamadı."}`;
+            }
+          } else {
+            const parsed = Array.isArray(data.attachments) ? data.attachments : [];
+            items = items.concat(parsed).slice(0, 5);
+            renderChips();
+            if (alertEl) {
+              alertEl.className = "alert show success";
+              alertEl.textContent = `${parsed.length} ek hazırlandı: ${parsed.map((p) => p.filename).join(", ")}.`;
+            }
+          }
+        } catch (err) {
+          if (alertEl) {
+            alertEl.className = "alert show error";
+            alertEl.textContent = `Dosya yükleme hatası: ${err.message}`;
+          }
+        } finally {
+          if (input) input.value = "";
+          if (button) {
+            button.disabled = false;
+            button.textContent = "Dosya / Görsel Ekle";
+          }
+        }
+      }
+
+      if (button && input) {
+        button.addEventListener("click", () => input.click());
+        input.addEventListener("change", () => handleFiles(input.files));
+      }
+      if (dropzone) {
+        dropzone.addEventListener("dragover", (e) => {
+          e.preventDefault();
+          dropzone.classList.add("dragover");
+        });
+        dropzone.addEventListener("dragleave", () => {
+          dropzone.classList.remove("dragover");
+        });
+        dropzone.addEventListener("drop", (e) => {
+          e.preventDefault();
+          dropzone.classList.remove("dragover");
+          if (e.dataTransfer && e.dataTransfer.files) {
+            handleFiles(e.dataTransfer.files);
+          }
+        });
+      }
+
+      return {
+        getItems: () => items.slice(),
+        clear: () => {
+          items = [];
+          renderChips();
+        },
+      };
+    }
+
+    const advisorAttachManager = createAttachmentManager({
+      dropzoneId: "chat-attach-dropzone",
+      buttonId: "chat-attach-btn",
+      inputId: "chat-attach-input",
+      chipsId: "chat-attach-chips",
+      alertId: "chat-alert",
+    });
+
+    const freeAttachManager = createAttachmentManager({
+      dropzoneId: "free-attach-dropzone",
+      buttonId: "free-attach-btn",
+      inputId: "free-attach-input",
+      chipsId: "free-attach-chips",
+      alertId: "free-chat-alert",
+    });
+
     // --- Serbest Sohbet (Independent Multi-Turn Free Chat) ---
     const FREE_CHAT_SESSION_STORAGE_KEY = "siber_ajan_free_chat_session_id";
     let freeModelsLoaded = false;
@@ -2903,6 +3174,7 @@
               !isUser && msg.model
                 ? `<span class="free-model-badge">${escapeHtml(msg.model)}</span>`
                 : "";
+            const { bodyText, attachBadge } = splitAttachmentNote(msg.message);
             return `
               <div class="chat-bubble ${escapeHtml(msg.role)}">
                 <div class="memory-header">
@@ -2912,7 +3184,8 @@
                   </div>
                   <span class="muted">${escapeHtml(msg.created_at || "")}</span>
                 </div>
-                <div class="free-chat-body">${renderFreeChatMarkdown(msg.message)}</div>
+                <div class="free-chat-body">${renderFreeChatMarkdown(bodyText)}</div>
+                ${attachBadge ? `<div class="attach-msg-badge">${escapeHtml(attachBadge)}</div>` : ""}
               </div>`;
           })
           .join("");
@@ -2933,9 +3206,10 @@
       const sysPromptVal = (document.getElementById("free-chat-system-prompt").value || "").trim() || null;
       const message = (inputEl.value || "").trim();
 
-      if (!message) {
+      const pendingAttachments = freeAttachManager.getItems();
+      if (!message && pendingAttachments.length === 0) {
         alertBox.className = "alert show error";
-        alertBox.textContent = "Lütfen bir mesaj yazın.";
+        alertBox.textContent = "Lütfen bir mesaj yazın veya dosya/görsel ekleyin.";
         return;
       }
 
@@ -2953,6 +3227,7 @@
             session_id: sessionId,
             model: modelVal,
             system_prompt: sysPromptVal,
+            attachments: pendingAttachments,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -2961,9 +3236,11 @@
           alertBox.textContent = `Hata: ${data.detail || "Yanıt alınamadı."}`;
         } else {
           inputEl.value = "";
+          freeAttachManager.clear();
           const fbTag = data.model_fallback_used ? " [Yedek Model]" : "";
+          const attTag = data.attachments_count ? `, Ekler: ${data.attachments_count}` : "";
           alertBox.className = "alert show success";
-          alertBox.textContent = `Yanıt alındı (Model: ${data.model || "auto"}${fbTag}, Hafıza: ${data.history_turns_sent || 0} mesaj).`;
+          alertBox.textContent = `Yanıt alındı (Model: ${data.model || "auto"}${fbTag}, Hafıza: ${data.history_turns_sent || 0} mesaj${attTag}).`;
           loadFreeChatHistory();
           loadStatus();
         }

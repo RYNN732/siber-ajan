@@ -14,7 +14,7 @@ import time
 from typing import Any, Callable, Iterator, Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -22,12 +22,17 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.reporting_agent import ReportingAgent
 from src.agents.verification_agent import VerificationAgent
+from src.core.attachments import (
+    AttachmentError,
+    AttachmentParser,
+    DEFAULT_MAX_ATTACHMENTS,
+)
 from src.core.audit import AuditLogger
 from src.core.auth import (
     API_KEY_HEADER_NAME,
@@ -71,7 +76,7 @@ SECURITY_HEADERS: dict[str, str] = {
     "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
 }
 ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
-MAX_REQUEST_BODY_BYTES: int = 12 * 1024 * 1024  # 12 MB (supports up to 10 MB XML/JSON + JSON envelope)
+MAX_REQUEST_BODY_BYTES: int = 25 * 1024 * 1024  # 25 MB (supports multipart attachments + base64 images)
 
 DEFAULT_RATE_LIMIT_GENERAL_PER_MIN: int = 120
 DEFAULT_RATE_LIMIT_HEAVY_PER_MIN: int = 20
@@ -85,6 +90,7 @@ HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
         "/api/jobs/run",
         "/api/reports/import",
         "/api/reports/import/start",
+        "/api/attachments/parse",
         "/api/auth/login",
         "/api/chat",
         "/api/chat/free",
@@ -266,15 +272,23 @@ class ChatRequest(BaseModel):
         default=False,
         description="If true and report_name is omitted, automatically attach the latest .md/.json report.",
     )
+    attachments: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Optional parsed file/image attachments from /api/attachments/parse.",
+    )
 
 
 class FreeChatRequest(BaseModel):
     """Request payload for the independent multi-turn general chat endpoint."""
 
-    message: str = Field(..., min_length=1, max_length=20000, description="User chat message.")
+    message: str = Field(default="", max_length=20000, description="User chat message.")
     session_id: str = Field(default="free_default", min_length=1, max_length=64)
     model: Optional[str] = Field(default=None, max_length=160)
     system_prompt: Optional[str] = Field(default=None, max_length=8000)
+    attachments: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Optional parsed file/image attachments from /api/attachments/parse.",
+    )
 
 
 class ReportImportRequest(BaseModel):
@@ -1571,15 +1585,104 @@ def create_app(
         audit_logger, _, _ = _get_services()
         return audit_logger.verify_chain()
 
-    @application.post("/api/chat")
-    def advisor_chat(request: ChatRequest) -> dict[str, Any]:
-        if not request.question.strip() and not request.tool_output.strip():
+    attachment_parser = AttachmentParser()
+
+    async def _parse_uploaded_files(
+        upload_items: list[Any],
+        *,
+        audit_logger: AuditLogger,
+        source_action: str,
+    ) -> list[dict[str, Any]]:
+        if len(upload_items) > DEFAULT_MAX_ATTACHMENTS:
             raise HTTPException(
                 status_code=400,
-                detail="Soru veya yapıştırılmış araç çıktısından en az biri doldurulmalıdır.",
+                detail=f"Tek seferde en fazla {DEFAULT_MAX_ATTACHMENTS} dosya yüklenebilir.",
+            )
+        parsed_list: list[dict[str, Any]] = []
+        for item in upload_items:
+            if not hasattr(item, "read") or not hasattr(item, "filename"):
+                continue
+            raw_filename = str(getattr(item, "filename", "") or "")
+            raw_bytes = await item.read()
+            try:
+                parsed = attachment_parser.parse_bytes(raw_filename, raw_bytes)
+                parsed_list.append(parsed.model_dump())
+            except AttachmentError as exc:
+                audit_logger.log_event(
+                    agent_name="web_dashboard",
+                    action=source_action,
+                    target=raw_filename[:120] or "attachment",
+                    status="BLOCKED",
+                    details={"error": str(exc)},
+                )
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return parsed_list
+
+    @application.post("/api/attachments/parse")
+    async def parse_attachments_endpoint(
+        files: list[UploadFile] = File(...),
+    ) -> dict[str, Any]:
+        """Parse one or more uploaded images/documents/code files safely via multipart/form-data."""
+        audit_logger, _, _ = _get_services()
+        if not files:
+            raise HTTPException(status_code=400, detail="En az bir dosya yüklenmelidir.")
+        parsed_list = await _parse_uploaded_files(
+            list(files),
+            audit_logger=audit_logger,
+            source_action="attachment_parse",
+        )
+        audit_logger.log_event(
+            agent_name="web_dashboard",
+            action="attachment_parse",
+            target=f"{len(parsed_list)} file(s)",
+            status="COMPLETED",
+            details={"filenames": [p["filename"] for p in parsed_list]},
+        )
+        return {
+            "status": "SUCCESS",
+            "count": len(parsed_list),
+            "attachments": parsed_list,
+        }
+
+    @application.post("/api/chat")
+    async def advisor_chat(raw_request: Request) -> dict[str, Any]:
+        audit_logger, knowledge_base, _ = _get_services()
+        content_type = (raw_request.headers.get("content-type") or "").lower()
+
+        if "multipart/form-data" in content_type:
+            form = await raw_request.form()
+            uploads = [v for k, v in form.multi_items() if k in {"files", "file"} and hasattr(v, "read")]
+            parsed_attachments = await _parse_uploaded_files(
+                uploads,
+                audit_logger=audit_logger,
+                source_action="advisor_attachment",
+            )
+            raw_inc = str(form.get("include_latest_report") or "").strip().lower()
+            try:
+                request = ChatRequest(
+                    question=str(form.get("question") or ""),
+                    tool_output=str(form.get("tool_output") or ""),
+                    session_id=str(form.get("session_id") or "default").strip() or "default",
+                    model=(str(form.get("model") or "").strip() or None),
+                    report_name=(str(form.get("report_name") or "").strip() or None),
+                    include_latest_report=raw_inc in {"1", "true", "yes", "on"},
+                    attachments=parsed_attachments,
+                )
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail="Geçersiz sohbet isteği.") from exc
+        else:
+            try:
+                body_json = await raw_request.json()
+                request = ChatRequest(**(body_json if isinstance(body_json, dict) else {}))
+            except (json.JSONDecodeError, ValidationError, TypeError) as exc:
+                raise HTTPException(status_code=422, detail="Geçersiz JSON sohbet isteği.") from exc
+
+        if not request.question.strip() and not request.tool_output.strip() and not request.attachments:
+            raise HTTPException(
+                status_code=400,
+                detail="Soru, araç çıktısı veya en az bir dosya/görsel ekinden biri doldurulmalıdır.",
             )
 
-        audit_logger, knowledge_base, _ = _get_services()
         chat_store = _get_chat_store()
         client = llm_client or OmniRouteClient(audit_logger=audit_logger)
 
@@ -1613,15 +1716,20 @@ def create_app(
             knowledge_base=knowledge_base,
             chat_history=chat_store,
         )
-        result = advisor.execute(
-            {
-                "question": request.question,
-                "tool_output": request.tool_output,
-                "session_id": request.session_id,
-                "model": request.model,
-                "report_context": report_context,
-            }
-        )
+        try:
+            result = advisor.execute(
+                {
+                    "question": request.question,
+                    "tool_output": request.tool_output,
+                    "session_id": request.session_id,
+                    "model": request.model,
+                    "report_context": report_context,
+                    "attachments": request.attachments,
+                }
+            )
+        except AttachmentError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         if result.status != "SUCCESS":
             raise HTTPException(status_code=500, detail=result.summary)
 
@@ -1633,6 +1741,8 @@ def create_app(
             "rag_context": result.metadata.get("rag_context", []),
             "history_turns_sent": result.metadata.get("history_turns_sent", 0),
             "report_context_name": result.metadata.get("report_context_name"),
+            "attachments_count": result.metadata.get("attachments_count", 0),
+            "attachment_names": result.metadata.get("attachment_names", []),
             "model_tier": result.metadata.get("model_tier", "strong"),
             "model": result.metadata.get("model", ""),
             "model_fallback_used": result.metadata.get("model_fallback_used", False),
@@ -1647,12 +1757,42 @@ def create_app(
         return list_available_models(client)
 
     @application.post("/api/chat/free")
-    def free_chat_message(request: FreeChatRequest) -> dict[str, Any]:
-        """Independent multi-turn general chat without RAG, ScopeGuard, or report context."""
-        if not request.message.strip():
-            raise HTTPException(status_code=400, detail="Mesaj alanı boş olamaz.")
-
+    async def free_chat_message(raw_request: Request) -> dict[str, Any]:
+        """Independent multi-turn general chat supporting JSON + attachments or multipart/form-data."""
         audit_logger, _, _ = _get_services()
+        content_type = (raw_request.headers.get("content-type") or "").lower()
+
+        if "multipart/form-data" in content_type:
+            form = await raw_request.form()
+            uploads = [v for k, v in form.multi_items() if k in {"files", "file"} and hasattr(v, "read")]
+            parsed_attachments = await _parse_uploaded_files(
+                uploads,
+                audit_logger=audit_logger,
+                source_action="free_chat_attachment",
+            )
+            try:
+                request = FreeChatRequest(
+                    message=str(form.get("message") or ""),
+                    session_id=str(form.get("session_id") or "free_default").strip() or "free_default",
+                    model=(str(form.get("model") or "").strip() or None),
+                    system_prompt=(str(form.get("system_prompt") or "").strip() or None),
+                    attachments=parsed_attachments,
+                )
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail="Geçersiz serbest sohbet isteği.") from exc
+        else:
+            try:
+                body_json = await raw_request.json()
+                request = FreeChatRequest(**(body_json if isinstance(body_json, dict) else {}))
+            except (json.JSONDecodeError, ValidationError, TypeError) as exc:
+                raise HTTPException(status_code=422, detail="Geçersiz JSON serbest sohbet isteği.") from exc
+
+        if not request.message.strip() and not request.attachments:
+            raise HTTPException(
+                status_code=400,
+                detail="Mesaj alanı veya en az bir dosya/görsel eki gereklidir.",
+            )
+
         chat_store = _get_chat_store()
         client = llm_client or OmniRouteClient(audit_logger=audit_logger)
         service = FreeChatService(
@@ -1666,8 +1806,9 @@ def create_app(
                 session_id=request.session_id,
                 model=request.model,
                 system_prompt=request.system_prompt,
+                attachments=request.attachments,
             )
-        except ValueError as exc:
+        except (ValueError, AttachmentError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             audit_logger.log_event(

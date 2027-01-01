@@ -36,6 +36,7 @@ from src.core.auth import (
     is_role_authorized,
 )
 from src.core.chat_history import ChatHistoryStore
+from src.core.free_chat import FreeChatService, list_available_models
 from src.core.job_manager import JobManager
 from src.core.kb_seeder import seed_knowledge_base
 from src.core.llm_client import OmniRouteClient
@@ -86,6 +87,7 @@ HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
         "/api/reports/import/start",
         "/api/auth/login",
         "/api/chat",
+        "/api/chat/free",
     }
 )
 AUTH_PUBLIC_API_PATHS: frozenset[str] = frozenset(
@@ -264,6 +266,15 @@ class ChatRequest(BaseModel):
         default=False,
         description="If true and report_name is omitted, automatically attach the latest .md/.json report.",
     )
+
+
+class FreeChatRequest(BaseModel):
+    """Request payload for the independent multi-turn general chat endpoint."""
+
+    message: str = Field(..., min_length=1, max_length=20000, description="User chat message.")
+    session_id: str = Field(default="free_default", min_length=1, max_length=64)
+    model: Optional[str] = Field(default=None, max_length=160)
+    system_prompt: Optional[str] = Field(default=None, max_length=8000)
 
 
 class ReportImportRequest(BaseModel):
@@ -1627,6 +1638,49 @@ def create_app(
             "model_fallback_used": result.metadata.get("model_fallback_used", False),
             "token_usage": result.metadata.get("token_usage", {}),
         }
+
+    @application.get("/api/chat/free/models")
+    def get_free_chat_models() -> dict[str, Any]:
+        """List available LLM models from OmniRoute /v1/models with .env fallback."""
+        audit_logger, _, _ = _get_services()
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
+        return list_available_models(client)
+
+    @application.post("/api/chat/free")
+    def free_chat_message(request: FreeChatRequest) -> dict[str, Any]:
+        """Independent multi-turn general chat without RAG, ScopeGuard, or report context."""
+        if not request.message.strip():
+            raise HTTPException(status_code=400, detail="Mesaj alanı boş olamaz.")
+
+        audit_logger, _, _ = _get_services()
+        chat_store = _get_chat_store()
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
+        service = FreeChatService(
+            llm_client=client,
+            chat_history=chat_store,
+            audit_logger=audit_logger,
+        )
+        try:
+            return service.send_message(
+                message=request.message,
+                session_id=request.session_id,
+                model=request.model,
+                system_prompt=request.system_prompt,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            audit_logger.log_event(
+                agent_name="free_chat",
+                action="free_chat_turn",
+                target=f"free_chat:{request.session_id}",
+                status="FAILED",
+                details={"error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="LLM sunucusundan yanıt alınamadı. Lütfen model veya bağlantıyı kontrol edin.",
+            ) from exc
 
     @application.get("/api/chat/history")
     def get_chat_history(

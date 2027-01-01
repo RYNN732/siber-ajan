@@ -721,6 +721,71 @@
       color: #fca5a5;
     }
 
+    .free-chat-toolbar {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .sysprompt-details {
+      margin-bottom: 14px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+    }
+
+    .sysprompt-details summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      user-select: none;
+    }
+
+    .sysprompt-details[open] summary {
+      color: #7dd3fc;
+      margin-bottom: 8px;
+    }
+
+    .free-chat-body {
+      font-size: 0.92rem;
+      line-height: 1.55;
+      color: var(--text-main);
+      word-break: break-word;
+    }
+
+    .free-chat-body pre.md-code-block {
+      margin: 8px 0;
+      padding: 10px 12px;
+      background: #020617;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 0.83rem;
+      line-height: 1.45;
+      white-space: pre;
+    }
+
+    .free-chat-body code.md-inline-code {
+      background: rgba(148, 163, 184, 0.16);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 0.85em;
+    }
+
+    .free-model-badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #7dd3fc;
+    }
+
     .diff-card .num {
       font-size: 1.5rem;
       font-weight: 700;
@@ -887,6 +952,7 @@
       <button class="tab-btn active" data-tab="run" role="tab">Yeni Analiz Başlat</button>
       <button class="tab-btn" data-tab="import" role="tab">Rapor Yükle (Nmap / ZAP)</button>
       <button class="tab-btn" data-tab="chat" role="tab">Uzman Sohbet (CTF &amp; Lab)</button>
+      <button class="tab-btn" data-tab="free-chat" role="tab">Serbest Sohbet</button>
       <button class="tab-btn" data-tab="reports" role="tab">Raporlar</button>
       <button class="tab-btn" data-tab="analytics" role="tab">Trend &amp; Zamanlama</button>
       <button class="tab-btn" data-tab="memory" role="tab">Hafıza Arama</button>
@@ -1075,6 +1141,44 @@
         <button type="submit" class="btn" id="chat-submit-btn">Danışmana Sor</button>
       </form>
       <div id="chat-alert" class="alert"></div>
+    </section>
+
+    <!-- Tab: Serbest Sohbet (Genel & Bağımsız Mod) -->
+    <section id="panel-free-chat" class="panel">
+      <div class="section-header">
+        <div>
+          <h2>Serbest Sohbet</h2>
+          <p class="muted" style="margin-top:2px;">RAG, ScopeGuard ve rapor bağlamından bağımsız çok turlu genel LLM sohbeti.</p>
+        </div>
+        <div class="free-chat-toolbar" style="margin-bottom:0;">
+          <select id="free-chat-model" style="min-width:220px;" title="Model Seçici">
+            <option value="">Varsayılan Model (Yükleniyor...)</option>
+          </select>
+          <button class="btn-secondary" id="free-refresh-models-btn" type="button" title="Model listesini yenile">Modelleri Yenile</button>
+          <button class="btn-secondary" id="free-new-chat-btn" type="button" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;">Yeni Sohbet</button>
+        </div>
+      </div>
+
+      <details id="free-chat-sysprompt-details" class="sysprompt-details">
+        <summary>Özel Sistem Promptu (İsteğe Bağlı)</summary>
+        <textarea id="free-chat-system-prompt" rows="3" placeholder="Boş bırakırsanız sade genel sohbet sistem promptu kullanılır. İsterseniz sohbet tarzını buradan özelleştirebilirsiniz..."></textarea>
+      </details>
+
+      <div id="free-chat-thread" class="chat-thread">
+        <p class="muted">Serbest sohbet oturumu hazır. Aşağıya mesaj yazıp Enter ile gönderebilirsiniz.</p>
+      </div>
+
+      <form id="free-chat-form">
+        <div style="margin-bottom:10px;">
+          <label for="free-chat-input">Mesaj <span class="muted">(Gönder: Enter · Yeni satır: Shift+Enter)</span></label>
+          <textarea id="free-chat-input" rows="3" placeholder="Herhangi bir konuda soru sorun veya sohbet başlatın..."></textarea>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <button type="submit" class="btn" id="free-chat-submit-btn">Gönder</button>
+          <span id="free-chat-session-label" class="muted"></span>
+        </div>
+      </form>
+      <div id="free-chat-alert" class="alert"></div>
     </section>
 
     <!-- Tab 2: Raporlar -->
@@ -1400,6 +1504,10 @@
       if (tabId === "chat") {
         loadChatHistory();
         loadChatReportOptions();
+      }
+      if (tabId === "free-chat") {
+        loadFreeChatModels();
+        loadFreeChatHistory();
       }
       if (tabId === "reports") loadReports();
       if (tabId === "analytics") {
@@ -2680,6 +2788,219 @@
     document.getElementById("refresh-chat-btn").addEventListener("click", () => {
       loadChatHistory();
       loadChatReportOptions();
+    });
+
+    // --- Serbest Sohbet (Independent Multi-Turn Free Chat) ---
+    const FREE_CHAT_SESSION_STORAGE_KEY = "siber_ajan_free_chat_session_id";
+    let freeModelsLoaded = false;
+
+    function generateNewFreeSessionId() {
+      const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
+      const rand = Math.random().toString(36).slice(2, 6);
+      return `free_${stamp}_${rand}`;
+    }
+
+    function getActiveFreeChatSessionId() {
+      let sid = "";
+      try {
+        sid = (localStorage.getItem(FREE_CHAT_SESSION_STORAGE_KEY) || "").trim();
+      } catch (_) {
+        sid = "";
+      }
+      if (!sid || !sid.startsWith("free_")) {
+        sid = generateNewFreeSessionId();
+        try {
+          localStorage.setItem(FREE_CHAT_SESSION_STORAGE_KEY, sid);
+        } catch (_) {}
+      }
+      const lbl = document.getElementById("free-chat-session-label");
+      if (lbl) lbl.textContent = `Oturum: ${sid}`;
+      return sid;
+    }
+
+    function renderFreeChatMarkdown(rawText) {
+      const text = String(rawText || "");
+      const codeBlocks = [];
+      const withPlaceholders = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
+        const idx = codeBlocks.length;
+        const langAttr = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
+        codeBlocks.push(`<pre class="md-code-block"${langAttr}><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+        return `__FREE_CODE_BLOCK_${idx}__`;
+      });
+
+      let html = escapeHtml(withPlaceholders);
+      html = html.replace(/`([^`\n]+)`/g, '<code class="md-inline-code">$1</code>');
+      html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+      html = html.replace(/\n/g, "<br/>");
+
+      codeBlocks.forEach((blockHtml, idx) => {
+        html = html.replace(`__FREE_CODE_BLOCK_${idx}__`, blockHtml);
+      });
+      return html;
+    }
+
+    async function loadFreeChatModels(forceReload = false) {
+      const selectEl = document.getElementById("free-chat-model");
+      if (!selectEl) return;
+      if (freeModelsLoaded && !forceReload && selectEl.options.length > 1) return;
+      const previous = selectEl.value;
+      try {
+        const res = await fetch("/api/chat/free/models");
+        const data = await res.json();
+        const models = Array.isArray(data.models) ? data.models : [];
+        const defaultModel = data.default_model || "";
+        selectEl.innerHTML = "";
+
+        const autoOpt = document.createElement("option");
+        autoOpt.value = "";
+        autoOpt.textContent = defaultModel
+          ? `Varsayılan (${defaultModel})`
+          : "Varsayılan Model";
+        selectEl.appendChild(autoOpt);
+
+        models.forEach((modelId) => {
+          const opt = document.createElement("option");
+          opt.value = modelId;
+          opt.textContent = modelId;
+          selectEl.appendChild(opt);
+        });
+
+        if (previous && models.includes(previous)) {
+          selectEl.value = previous;
+        }
+        freeModelsLoaded = true;
+      } catch (_err) {
+        selectEl.innerHTML = '<option value="">Varsayılan Model</option>';
+      }
+    }
+
+    async function loadFreeChatHistory() {
+      const sessionId = getActiveFreeChatSessionId();
+      const thread = document.getElementById("free-chat-thread");
+      if (!thread) return;
+      try {
+        const params = new URLSearchParams({ session_id: sessionId, limit: "50" });
+        const res = await fetch(`/api/chat/history?${params.toString()}`);
+        const data = await res.json();
+        if (!data.messages || data.messages.length === 0) {
+          thread.innerHTML = '<p class="muted">Serbest sohbet oturumu hazır. Aşağıya mesaj yazıp Enter ile gönderebilirsiniz.</p>';
+          return;
+        }
+        thread.innerHTML = data.messages
+          .map((msg) => {
+            const isUser = msg.role === "user";
+            const rolePill = isUser
+              ? '<span class="pill pill-info">Kullanıcı</span>'
+              : '<span class="pill pill-ok">Asistan</span>';
+            const modelBadge =
+              !isUser && msg.model
+                ? `<span class="free-model-badge">${escapeHtml(msg.model)}</span>`
+                : "";
+            return `
+              <div class="chat-bubble ${escapeHtml(msg.role)}">
+                <div class="memory-header">
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    ${rolePill}
+                    ${modelBadge}
+                  </div>
+                  <span class="muted">${escapeHtml(msg.created_at || "")}</span>
+                </div>
+                <div class="free-chat-body">${renderFreeChatMarkdown(msg.message)}</div>
+              </div>`;
+          })
+          .join("");
+        thread.scrollTop = thread.scrollHeight;
+      } catch (err) {
+        thread.innerHTML = `<p class="muted">Serbest sohbet geçmişi yüklenemedi: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    async function submitFreeChatMessage() {
+      const inputEl = document.getElementById("free-chat-input");
+      const btn = document.getElementById("free-chat-submit-btn");
+      const alertBox = document.getElementById("free-chat-alert");
+      const modelVal = (document.getElementById("free-chat-model").value || "").trim() || null;
+      const sysPromptVal = (document.getElementById("free-chat-system-prompt").value || "").trim() || null;
+      const message = (inputEl.value || "").trim();
+
+      if (!message) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = "Lütfen bir mesaj yazın.";
+        return;
+      }
+
+      const sessionId = getActiveFreeChatSessionId();
+      btn.disabled = true;
+      btn.textContent = "Yanıt bekleniyor...";
+      alertBox.className = "alert";
+
+      try {
+        const res = await fetch("/api/chat/free", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message,
+            session_id: sessionId,
+            model: modelVal,
+            system_prompt: sysPromptVal,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Hata: ${data.detail || "Yanıt alınamadı."}`;
+        } else {
+          inputEl.value = "";
+          const fbTag = data.model_fallback_used ? " [Yedek Model]" : "";
+          alertBox.className = "alert show success";
+          alertBox.textContent = `Yanıt alındı (Model: ${data.model || "auto"}${fbTag}, Hafıza: ${data.history_turns_sent || 0} mesaj).`;
+          loadFreeChatHistory();
+          loadStatus();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Gönder";
+      }
+    }
+
+    document.getElementById("free-chat-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      submitFreeChatMessage();
+    });
+
+    document.getElementById("free-chat-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submitFreeChatMessage();
+      }
+    });
+
+    document.getElementById("free-refresh-models-btn").addEventListener("click", () => {
+      loadFreeChatModels(true);
+    });
+
+    document.getElementById("free-new-chat-btn").addEventListener("click", async () => {
+      const oldSessionId = getActiveFreeChatSessionId();
+      const alertBox = document.getElementById("free-chat-alert");
+      try {
+        await fetch(`/api/chat/history?session_id=${encodeURIComponent(oldSessionId)}`, {
+          method: "DELETE",
+        });
+      } catch (_) {}
+      const freshId = generateNewFreeSessionId();
+      try {
+        localStorage.setItem(FREE_CHAT_SESSION_STORAGE_KEY, freshId);
+      } catch (_) {}
+      const lbl = document.getElementById("free-chat-session-label");
+      if (lbl) lbl.textContent = `Oturum: ${freshId}`;
+      document.getElementById("free-chat-input").value = "";
+      document.getElementById("free-chat-thread").innerHTML =
+        '<p class="muted">Yeni serbest sohbet oturumu başlatıldı. Mesajınızı yazabilirsiniz.</p>';
+      alertBox.className = "alert show success";
+      alertBox.textContent = `Yeni serbest sohbet oturumu açıldı (${freshId}).`;
     });
     document.getElementById("refresh-reports-btn").addEventListener("click", () => loadReports());
     document.getElementById("refresh-audit-btn").addEventListener("click", () => loadAudit());

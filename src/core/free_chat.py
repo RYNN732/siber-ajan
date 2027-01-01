@@ -1,0 +1,219 @@
+"""Independent multi-turn general chat service (no RAG, no ScopeGuard, no report context).
+
+Uses a dedicated `free_` session prefix in `ChatHistoryStore` so general conversations
+remain completely isolated from the cybersecurity advisor's sessions.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from src.core.audit import AuditLogger
+from src.core.chat_history import ChatHistoryStore
+from src.core.llm_client import OmniRouteClient
+
+FREE_SESSION_PREFIX = "free_"
+DEFAULT_FREE_HISTORY_LIMIT = 14
+
+DEFAULT_FREE_CHAT_SYSTEM_PROMPT = (
+    "Sen yardımcı, doğrudan, net ve bilgili bir genel amaçlı yapay zeka asistanısın. "
+    "Kullanıcının sorularına gereksiz dolgu ifadeler olmadan açık, düzenli ve anlaşılır "
+    "biçimde (aksi istenmedikçe Türkçe) yanıt ver. Kod örneklerini uygun Markdown kod "
+    "blokları içinde paylaş."
+)
+
+
+def normalize_free_session_id(raw_session_id: str | None) -> str:
+    """Ensure every Free Chat session identifier is namespaced with `free_`."""
+    clean = str(raw_session_id or "").strip()
+    if not clean:
+        return f"{FREE_SESSION_PREFIX}default"
+    if clean.startswith(FREE_SESSION_PREFIX):
+        return clean[:64]
+    return f"{FREE_SESSION_PREFIX}{clean}"[:64]
+
+
+def list_available_models(llm_client: OmniRouteClient) -> dict[str, Any]:
+    """Fetch available models from OmniRoute `/v1/models`, with `.env` fallback."""
+    env_candidates: list[str] = []
+    for candidate in (
+        getattr(llm_client, "strong_model", None),
+        getattr(llm_client, "fast_model", None),
+        *(getattr(llm_client, "fallback_models", []) or []),
+    ):
+        name = str(candidate or "").strip()
+        if name and name not in env_candidates:
+            env_candidates.append(name)
+    if not env_candidates:
+        fallback_default = str(getattr(llm_client, "default_model", "") or "").strip()
+        if fallback_default:
+            env_candidates.append(fallback_default)
+
+    default_model = (
+        str(getattr(llm_client, "strong_model", "") or "").strip()
+        or str(getattr(llm_client, "default_model", "") or "").strip()
+        or (env_candidates[0] if env_candidates else "auto")
+    )
+
+    remote_models: list[str] = []
+    source = "env_fallback"
+    try:
+        sdk_client = getattr(llm_client, "client", None)
+        models_api = getattr(sdk_client, "models", None)
+        if models_api is not None and callable(getattr(models_api, "list", None)):
+            listing = models_api.list()
+            items = getattr(listing, "data", None)
+            if items is None and isinstance(listing, (list, tuple)):
+                items = listing
+            for item in items or []:
+                model_id = (
+                    item.get("id")
+                    if isinstance(item, dict)
+                    else getattr(item, "id", None)
+                )
+                clean_id = str(model_id or "").strip()
+                if clean_id and clean_id not in remote_models:
+                    remote_models.append(clean_id)
+            if remote_models:
+                source = "omniroute"
+    except Exception:
+        remote_models = []
+        source = "env_fallback"
+
+    combined: list[str] = []
+    for m in [*remote_models, *env_candidates]:
+        if m and m not in combined:
+            combined.append(m)
+
+    if not combined:
+        combined = [default_model]
+
+    return {
+        "source": source,
+        "default_model": default_model,
+        "count": len(combined),
+        "models": combined,
+    }
+
+
+class FreeChatService:
+    """Lightweight multi-turn general chat backed directly by OmniRouteClient + ChatHistoryStore."""
+
+    def __init__(
+        self,
+        *,
+        llm_client: OmniRouteClient,
+        chat_history: ChatHistoryStore,
+        audit_logger: AuditLogger | None = None,
+        default_history_limit: int = DEFAULT_FREE_HISTORY_LIMIT,
+    ) -> None:
+        self.llm_client = llm_client
+        self.chat_history = chat_history
+        self.audit_logger = audit_logger
+        self.default_history_limit = max(2, min(30, int(default_history_limit)))
+
+    def send_message(
+        self,
+        *,
+        message: str,
+        session_id: str | None = None,
+        model: str | None = None,
+        system_prompt: str | None = None,
+        history_limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Send a multi-turn general chat message without RAG, ScopeGuard, or report context."""
+        clean_message = str(message or "").strip()
+        if not clean_message:
+            raise ValueError("Mesaj içeriği boş olamaz.")
+
+        norm_session = normalize_free_session_id(session_id)
+        custom_prompt = str(system_prompt or "").strip()
+        active_system_prompt = custom_prompt or DEFAULT_FREE_CHAT_SYSTEM_PROMPT
+        chosen_model = str(model or "").strip() or None
+        limit = max(
+            1,
+            min(30, int(history_limit or self.default_history_limit)),
+        )
+
+        # Load recent multi-turn history strictly for this free_* session
+        recent_turns = self.chat_history.get_history(session_id=norm_session, limit=limit)
+        history_messages: list[dict[str, str]] = []
+        for idx, msg in enumerate(recent_turns):
+            if msg.role not in {"user", "assistant"} or not msg.message.strip():
+                continue
+            max_chars = 4500 if idx >= len(recent_turns) - 2 else 1800
+            history_messages.append(
+                {
+                    "role": msg.role,
+                    "content": msg.message[:max_chars],
+                }
+            )
+
+        chat_kwargs: dict[str, Any] = {
+            "system_prompt": active_system_prompt,
+            "user_prompt": clean_message,
+            "model": chosen_model,
+            "tier": None if chosen_model else "strong",
+            "agent_name": "free_chat",
+            "target": f"free_chat:{norm_session}",
+        }
+        if history_messages:
+            chat_kwargs["history_messages"] = history_messages
+
+        answer = self.llm_client.chat(**chat_kwargs).strip()
+        selected_model = str(
+            getattr(self.llm_client, "last_model", "") or chosen_model or "auto"
+        )
+        fallback_used = bool(getattr(self.llm_client, "last_fallback_used", False))
+        raw_usage = getattr(self.llm_client, "last_usage", None)
+        token_usage = (
+            {
+                "prompt_tokens": int(raw_usage.get("prompt_tokens", 0)),
+                "completion_tokens": int(raw_usage.get("completion_tokens", 0)),
+                "total_tokens": int(raw_usage.get("total_tokens", 0)),
+            }
+            if isinstance(raw_usage, dict)
+            else {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        )
+
+        self.chat_history.add_message(
+            session_id=norm_session,
+            role="user",
+            message=clean_message,
+            model=selected_model,
+            total_tokens=token_usage["prompt_tokens"],
+        )
+        self.chat_history.add_message(
+            session_id=norm_session,
+            role="assistant",
+            message=answer,
+            model=selected_model,
+            total_tokens=token_usage["total_tokens"],
+        )
+
+        if self.audit_logger is not None:
+            self.audit_logger.log_event(
+                agent_name="free_chat",
+                action="free_chat_turn",
+                target=f"free_chat:{norm_session}",
+                status="COMPLETED",
+                details={
+                    "session_id": norm_session,
+                    "model": selected_model,
+                    "fallback_used": fallback_used,
+                    "history_turns_sent": len(history_messages),
+                    "custom_system_prompt_used": bool(custom_prompt),
+                    "total_tokens": token_usage["total_tokens"],
+                },
+            )
+
+        return {
+            "status": "SUCCESS",
+            "session_id": norm_session,
+            "answer": answer,
+            "model": selected_model,
+            "model_fallback_used": fallback_used,
+            "history_turns_sent": len(history_messages),
+            "custom_system_prompt_used": bool(custom_prompt),
+            "token_usage": token_usage,
+        }

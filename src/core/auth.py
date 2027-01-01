@@ -116,6 +116,8 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
         or norm_path == "/api/defense-tools"
         or norm_path == "/api/knowledge"
         or norm_path.startswith("/api/knowledge/")
+        or norm_path == "/api/engagements"
+        or norm_path.startswith("/api/engagements/")
         or norm_path == "/api/reports"
         or norm_path.startswith("/api/reports/")
         or norm_path == "/api/memory"
@@ -157,9 +159,14 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
                 "/api/agents/orchestrate",
                 "/api/defense-tools/run",
                 "/api/knowledge",
+                "/api/engagements",
                 "/api/chat",
                 "/api/chat/free",
             }
+            or (
+                norm_path.startswith("/api/engagements/")
+                and norm_path.endswith("/evidences")
+            )
             or (
                 norm_path.startswith("/api/schedules/")
                 and norm_path.endswith("/trigger")
@@ -171,7 +178,9 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
         if norm_method == "GET" and norm_path.startswith("/api/chat"):
             return True
         if norm_method == "DELETE" and (
-            norm_path == "/api/chat/history" or norm_path.startswith("/api/knowledge/")
+            norm_path == "/api/chat/history"
+            or norm_path.startswith("/api/knowledge/")
+            or norm_path.startswith("/api/engagements/")
         ):
             return True
         return False

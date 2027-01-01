@@ -46,6 +46,7 @@ from src.core.auth import (
     is_role_authorized,
 )
 from src.core.chat_history import ChatHistoryStore
+from src.core.engagement_manager import EngagementError, EngagementManager
 from src.core.free_chat import FreeChatService, list_available_models
 from src.core.job_manager import JobManager
 from src.core.kb_seeder import seed_knowledge_base
@@ -338,6 +339,23 @@ class KnowledgeItemCreateRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
 
 
+class EngagementCreateRequest(BaseModel):
+    """Request payload for creating a persistent SQLite engagement."""
+
+    name: str = Field(..., min_length=1, max_length=160)
+    target: str = Field(..., min_length=1, max_length=255)
+    notes: str = Field(default="", max_length=4000)
+
+
+class EngagementEvidenceCreateRequest(BaseModel):
+    """Request payload for attaching a Kali Lab / tool evidence output to an engagement."""
+
+    tool: str = Field(..., min_length=1, max_length=100)
+    target: str = Field(default="", max_length=255)
+    command: str = Field(default="", max_length=1000)
+    output: str = Field(..., min_length=1, max_length=200000)
+
+
 class KnowledgeItemUpdateRequest(BaseModel):
     """Request payload for updating an existing knowledge base card."""
 
@@ -443,6 +461,7 @@ def create_app(
     jobs_db: str | Path | None = None,
     schedules_db: str | Path | None = None,
     suppressions_db: str | Path | None = None,
+    engagements_db: str | Path | None = None,
     llm_client: OmniRouteClient | None = None,
     max_request_bytes: int = MAX_REQUEST_BODY_BYTES,
     auth_manager: AuthManager | None = None,
@@ -471,6 +490,11 @@ def create_app(
         Path(suppressions_db)
         if suppressions_db is not None
         else (audit_path.parent / "suppressions.db")
+    )
+    engagements_path = (
+        Path(engagements_db)
+        if engagements_db is not None
+        else (audit_path.parent / "engagements.db")
     )
 
     active_auth = auth_manager if auth_manager is not None else AuthManager(load_env=True)
@@ -1841,6 +1865,99 @@ def create_app(
             audit_logger=audit_logger,
             security_guard=SecurityGuard(),
         )
+
+    def _get_engagement_manager(audit_logger: AuditLogger) -> EngagementManager:
+        return EngagementManager(
+            db_path=engagements_path,
+            audit_logger=audit_logger,
+            security_guard=SecurityGuard(),
+        )
+
+    @application.get("/api/engagements")
+    def list_engagements() -> dict[str, Any]:
+        """List all persistent SQLite engagements with their evidence counts."""
+        audit_logger, _, _ = _get_services()
+        em = _get_engagement_manager(audit_logger)
+        items = em.list_engagements()
+        return {"count": len(items), "engagements": items}
+
+    @application.post("/api/engagements", status_code=201)
+    def create_engagement(request: EngagementCreateRequest) -> dict[str, Any]:
+        """Create a new persistent pentest engagement."""
+        audit_logger, _, _ = _get_services()
+        em = _get_engagement_manager(audit_logger)
+        try:
+            created = em.create_engagement(
+                name=request.name,
+                target=request.target,
+                notes=request.notes,
+            )
+        except EngagementError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "CREATED", "engagement": created}
+
+    @application.get("/api/engagements/{engagement_id}")
+    def get_engagement_detail(engagement_id: int) -> dict[str, Any]:
+        """Return a single engagement and all of its stored evidences."""
+        audit_logger, _, _ = _get_services()
+        em = _get_engagement_manager(audit_logger)
+        record = em.get_engagement(engagement_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Vaka bulunamadı.")
+        return {"engagement": record}
+
+    @application.post("/api/engagements/{engagement_id}/evidences", status_code=201)
+    def add_engagement_evidence(
+        engagement_id: int,
+        request: EngagementEvidenceCreateRequest,
+    ) -> dict[str, Any]:
+        """Attach a secret-redacted tool output as evidence to an engagement."""
+        audit_logger, _, _ = _get_services()
+        em = _get_engagement_manager(audit_logger)
+        try:
+            evidence = em.add_evidence(
+                engagement_id,
+                tool=request.tool,
+                target=request.target,
+                command=request.command,
+                output=request.output,
+            )
+        except EngagementError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if evidence is None:
+            raise HTTPException(status_code=404, detail="Vaka bulunamadı.")
+        return {
+            "status": "CREATED",
+            "evidence": evidence,
+            "evidence_count": em.count_evidences(engagement_id),
+        }
+
+    @application.delete("/api/engagements/{engagement_id}/evidences/{evidence_id}")
+    def delete_engagement_evidence(
+        engagement_id: int,
+        evidence_id: int,
+    ) -> dict[str, Any]:
+        """Delete a single evidence record from an engagement."""
+        audit_logger, _, _ = _get_services()
+        em = _get_engagement_manager(audit_logger)
+        deleted = em.delete_evidence(engagement_id, evidence_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Kanıt kaydı bulunamadı.")
+        return {
+            "status": "DELETED",
+            "engagement_id": engagement_id,
+            "evidence_id": evidence_id,
+        }
+
+    @application.delete("/api/engagements/{engagement_id}")
+    def delete_engagement(engagement_id: int) -> dict[str, Any]:
+        """Delete an engagement and cascade-delete all linked evidences."""
+        audit_logger, _, _ = _get_services()
+        em = _get_engagement_manager(audit_logger)
+        deleted = em.delete_engagement(engagement_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Vaka bulunamadı.")
+        return {"status": "DELETED", "engagement_id": engagement_id}
 
     @application.get("/api/knowledge")
     def list_or_search_knowledge(

@@ -69,6 +69,10 @@ def kali_ui():
   .basket-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
   .basket-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 8px 12px; font-size: 13px; }
   .basket-meta { color: #8b949e; font-size: 12px; font-family: monospace; margin-top: 2px; }
+  .eng-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid #30363d; }
+  .eng-bar select { flex: 1; min-width: 240px; margin-bottom: 0; }
+  .eng-form { display: none; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .eng-hint { font-size: 12px; color: #8b949e; margin-top: 4px; }
   .btn-back { background: #21262d; color: #e6edf3; text-decoration: none; padding: 8px 14px; border-radius: 6px; font-size: 13px; }
   #approvalBox { display: none; border-color: #d29922; background: #d299221a; }
   pre { background: #010409; border: 1px solid #30363d; border-radius: 6px; padding: 14px; overflow-x: auto; white-space: pre-wrap; min-height: 160px; font-size: 13px; color: #7ee787; }
@@ -120,6 +124,39 @@ def kali_ui():
   </div>
 
   <div id="evidenceBasketCard" class="card">
+    <div class="eng-bar">
+      <div style="flex:1; min-width:240px;">
+        <label for="engagementSelect" style="margin-bottom:4px;">Aktif Vaka (Kalıcı SQLite)</label>
+        <select id="engagementSelect" onchange="onEngagementChanged()">
+          <option value="">Geçici Oturum Sepeti (sessionStorage)</option>
+        </select>
+      </div>
+      <div class="btn-group" style="margin-top:18px;">
+        <button id="newEngagementBtn" class="btn-primary" type="button" onclick="toggleNewEngagementForm()">+ Yeni Vaka</button>
+      </div>
+    </div>
+
+    <div id="newEngagementForm" class="eng-form">
+      <div class="row">
+        <div>
+          <label for="newEngName">Vaka Adı</label>
+          <input id="newEngName" placeholder="Örn: Juice Shop Web Pentest" />
+        </div>
+        <div>
+          <label for="newEngTarget">Hedef IP / URL</label>
+          <input id="newEngTarget" placeholder="Örn: 127.0.0.1:3000" />
+        </div>
+        <div>
+          <label for="newEngNotes">Notlar (İsteğe Bağlı)</label>
+          <input id="newEngNotes" placeholder="Kısa kapsam notu" />
+        </div>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn-primary" onclick="createNewEngagement()">Vakayı Oluştur</button>
+        <button type="button" class="btn-danger-sm" onclick="toggleNewEngagementForm(false)">Vazgeç</button>
+      </div>
+    </div>
+
     <div class="output-header">
       <div class="btn-group">
         <strong>Vaka Sepeti (Evidence Basket)</strong>
@@ -130,6 +167,7 @@ def kali_ui():
         <button id="sendBasketToChatBtn" class="btn-chat" type="button" onclick="sendBasketToExpertChat()" disabled>Tüm Sepeti Uzman Sohbete Gönder</button>
       </div>
     </div>
+    <div id="engagementHint" class="eng-hint">Mod: Geçici Oturum Sepeti (sessionStorage)</div>
     <div id="basketList" class="basket-list">
       <span style="color:#8b949e; font-size:13px;">Sepet boş. Birden fazla tarama çıktısını birleştirip tek seferde Uzman Sohbete göndermek için "Vaka Sepetine Ekle" butonunu kullanın.</span>
     </div>
@@ -138,10 +176,19 @@ def kali_ui():
 
 <script>
 const EVIDENCE_BASKET_KEY = 'siber_ajan_evidence_basket';
+const ACTIVE_ENGAGEMENT_KEY = 'siber_ajan_active_engagement_id';
 let lastValidScan = null;
+let cachedEngagements = [];
+let activeEngagement = null;
 
 function escHtml(v) {
   return String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function getSelectedEngagementId() {
+  const sel = document.getElementById('engagementSelect');
+  const raw = sel ? String(sel.value || '').trim() : '';
+  return raw ? parseInt(raw, 10) : null;
 }
 
 function loadBasket() {
@@ -160,16 +207,135 @@ function saveBasket(items) {
   } catch (e) {}
 }
 
+function toggleNewEngagementForm(forceOpen) {
+  const form = document.getElementById('newEngagementForm');
+  if (!form) return;
+  const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : form.style.display !== 'block';
+  form.style.display = shouldOpen ? 'block' : 'none';
+  if (shouldOpen) {
+    const targetInput = document.getElementById('targetInput');
+    const newTarget = document.getElementById('newEngTarget');
+    if (newTarget && !newTarget.value.trim() && targetInput && targetInput.value.trim()) {
+      newTarget.value = targetInput.value.trim();
+    }
+  }
+}
+
+async function loadEngagements(preferredId) {
+  const sel = document.getElementById('engagementSelect');
+  if (!sel) return;
+  let savedId = preferredId;
+  if (savedId === undefined) {
+    try {
+      savedId = localStorage.getItem(ACTIVE_ENGAGEMENT_KEY) || '';
+    } catch (e) {
+      savedId = '';
+    }
+  }
+  try {
+    const res = await fetch('/api/engagements');
+    if (!res.ok) return;
+    const data = await res.json();
+    cachedEngagements = Array.isArray(data.engagements) ? data.engagements : [];
+    sel.innerHTML = '<option value="">Geçici Oturum Sepeti (sessionStorage)</option>';
+    for (const eng of cachedEngagements) {
+      const opt = document.createElement('option');
+      opt.value = String(eng.id);
+      opt.textContent = `#${eng.id} ${eng.name} — ${eng.target} (${eng.evidence_count} kanıt)`;
+      sel.appendChild(opt);
+    }
+    if (savedId && cachedEngagements.some(e => String(e.id) === String(savedId))) {
+      sel.value = String(savedId);
+    } else {
+      sel.value = '';
+    }
+  } catch (e) {
+    cachedEngagements = [];
+  }
+  await onEngagementChanged();
+}
+
+async function createNewEngagement() {
+  const name = (document.getElementById('newEngName')?.value || '').trim();
+  const target = (document.getElementById('newEngTarget')?.value || '').trim();
+  const notes = (document.getElementById('newEngNotes')?.value || '').trim();
+  if (!name || !target) {
+    alert('Vaka adı ve hedef alanı zorunludur.');
+    return;
+  }
+  try {
+    const res = await fetch('/api/engagements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, target, notes })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(data.detail || 'Vaka oluşturulamadı.');
+      return;
+    }
+    document.getElementById('newEngName').value = '';
+    document.getElementById('newEngTarget').value = '';
+    document.getElementById('newEngNotes').value = '';
+    toggleNewEngagementForm(false);
+    const createdId = data.engagement && data.engagement.id ? String(data.engagement.id) : '';
+    try {
+      localStorage.setItem(ACTIVE_ENGAGEMENT_KEY, createdId);
+    } catch (e) {}
+    await loadEngagements(createdId);
+  } catch (e) {
+    alert('Vaka oluşturma isteği başarısız oldu.');
+  }
+}
+
+async function onEngagementChanged() {
+  const engId = getSelectedEngagementId();
+  try {
+    localStorage.setItem(ACTIVE_ENGAGEMENT_KEY, engId ? String(engId) : '');
+  } catch (e) {}
+  if (!engId) {
+    activeEngagement = null;
+    renderBasket();
+    return;
+  }
+  try {
+    const res = await fetch(`/api/engagements/${engId}`);
+    if (!res.ok) {
+      activeEngagement = null;
+      renderBasket();
+      return;
+    }
+    const data = await res.json();
+    activeEngagement = data.engagement || null;
+  } catch (e) {
+    activeEngagement = null;
+  }
+  renderBasket();
+}
+
+function getActiveBasketItems() {
+  if (activeEngagement && Array.isArray(activeEngagement.evidences)) {
+    return activeEngagement.evidences;
+  }
+  return loadBasket();
+}
+
 function renderBasket() {
-  const items = loadBasket();
+  const items = getActiveBasketItems();
   const listEl = document.getElementById('basketList');
   const badgeEl = document.getElementById('basketCountBadge');
   const sendBasketBtn = document.getElementById('sendBasketToChatBtn');
   const clearBtn = document.getElementById('clearBasketBtn');
+  const hintEl = document.getElementById('engagementHint');
 
   if (badgeEl) badgeEl.textContent = `${items.length} öğe`;
   if (sendBasketBtn) sendBasketBtn.disabled = items.length === 0;
   if (clearBtn) clearBtn.disabled = items.length === 0;
+  if (hintEl) {
+    hintEl.textContent = activeEngagement
+      ? `Mod: Kalıcı SQLite Vaka (#${activeEngagement.id} ${activeEngagement.name} · Hedef: ${activeEngagement.target})`
+      : 'Mod: Geçici Oturum Sepeti (sessionStorage)';
+  }
   if (!listEl) return;
 
   if (items.length === 0) {
@@ -188,8 +354,33 @@ function renderBasket() {
   `).join('');
 }
 
-function addCurrentToBasket() {
+async function addCurrentToBasket() {
   if (!lastValidScan) return;
+  const engId = getSelectedEngagementId();
+  if (engId) {
+    try {
+      const res = await fetch(`/api/engagements/${engId}/evidences`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tool: lastValidScan.tool_id || 'tool',
+          target: lastValidScan.target || (activeEngagement ? activeEngagement.target : ''),
+          command: lastValidScan.command || '',
+          output: lastValidScan.output || ''
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'Kanıt vakaya kaydedilemedi.');
+        return;
+      }
+      await loadEngagements(String(engId));
+      return;
+    } catch (e) {
+      alert('Kanıt kaydetme isteği başarısız oldu.');
+      return;
+    }
+  }
   const items = loadBasket();
   items.push({
     tool: lastValidScan.tool_id || 'tool',
@@ -202,29 +393,58 @@ function addCurrentToBasket() {
   renderBasket();
 }
 
-function removeBasketItem(index) {
+async function removeBasketItem(index) {
+  if (activeEngagement && Array.isArray(activeEngagement.evidences)) {
+    const targetItem = activeEngagement.evidences[index];
+    if (!targetItem) return;
+    try {
+      await fetch(`/api/engagements/${activeEngagement.id}/evidences/${targetItem.id}`, {
+        method: 'DELETE'
+      });
+      await loadEngagements(String(activeEngagement.id));
+    } catch (e) {}
+    return;
+  }
   const items = loadBasket();
   items.splice(index, 1);
   saveBasket(items);
   renderBasket();
 }
 
-function clearBasket() {
+async function clearBasket() {
+  if (activeEngagement && Array.isArray(activeEngagement.evidences)) {
+    for (const ev of [...activeEngagement.evidences]) {
+      try {
+        await fetch(`/api/engagements/${activeEngagement.id}/evidences/${ev.id}`, {
+          method: 'DELETE'
+        });
+      } catch (e) {}
+    }
+    await loadEngagements(String(activeEngagement.id));
+    return;
+  }
   saveBasket([]);
   renderBasket();
 }
 
 function sendBasketToExpertChat() {
-  const items = loadBasket();
+  const items = getActiveBasketItems();
   if (items.length === 0) return;
   const combinedOutput = items.map((item, idx) =>
     `--- [${idx + 1}] ${item.tool} | ${item.target} | ${item.command} ---\\n${item.output}`
   ).join('\\n\\n');
   const uniqueTargets = [...new Set(items.map(i => String(i.target || '').trim()).filter(Boolean))];
+  const resolvedTarget = (activeEngagement && activeEngagement.target)
+    ? String(activeEngagement.target).trim()
+    : uniqueTargets.join(', ');
   const payload = {
     tool_id: 'evidence_basket',
-    target: uniqueTargets.join(', '),
-    command: `Vaka Sepeti (${items.length} çıktı): ${items.map(i => i.tool).join(' + ')}`,
+    target: resolvedTarget,
+    engagement_id: activeEngagement ? activeEngagement.id : null,
+    engagement_name: activeEngagement ? activeEngagement.name : '',
+    command: activeEngagement
+      ? `Vaka #${activeEngagement.id} (${activeEngagement.name} — ${items.length} kanıt): ${items.map(i => i.tool).join(' + ')}`
+      : `Vaka Sepeti (${items.length} çıktı): ${items.map(i => i.tool).join(' + ')}`,
     output: combinedOutput,
     timestamp: new Date().toISOString()
   };
@@ -239,8 +459,14 @@ function sendBasketToExpertChat() {
 
 function sendToExpertChat() {
   if (!lastValidScan) return;
+  const payload = {
+    ...lastValidScan,
+    target: lastValidScan.target || (activeEngagement ? activeEngagement.target : ''),
+    engagement_id: activeEngagement ? activeEngagement.id : null,
+    engagement_name: activeEngagement ? activeEngagement.name : ''
+  };
   try {
-    sessionStorage.setItem('siber_ajan_kali_transfer', JSON.stringify(lastValidScan));
+    sessionStorage.setItem('siber_ajan_kali_transfer', JSON.stringify(payload));
   } catch (e) {
     alert('Tarayıcı oturum depolamasına erişilemedi.');
     return;
@@ -250,6 +476,7 @@ function sendToExpertChat() {
 
 async function init() {
   renderBasket();
+  await loadEngagements();
   const st = await fetch('/api/kali/status').then(r => r.json());
   const badge = document.getElementById('statusBadge');
   if (st.status === 'connected') {

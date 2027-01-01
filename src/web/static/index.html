@@ -4344,7 +4344,9 @@
 
     function _readSessionTargetMap() {
       try {
-        const raw = sessionStorage.getItem(CHAT_TARGETS_STORAGE_KEY);
+        const raw =
+          localStorage.getItem(CHAT_TARGETS_STORAGE_KEY) ||
+          sessionStorage.getItem(CHAT_TARGETS_STORAGE_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
         return parsed && typeof parsed === "object" ? parsed : {};
       } catch (_) {
@@ -4358,8 +4360,12 @@
       if (!sid || !tgt || /^chat-/i.test(tgt)) return;
       const map = _readSessionTargetMap();
       map[sid] = tgt;
+      const serialized = JSON.stringify(map);
       try {
-        sessionStorage.setItem(CHAT_TARGETS_STORAGE_KEY, JSON.stringify(map));
+        localStorage.setItem(CHAT_TARGETS_STORAGE_KEY, serialized);
+      } catch (_) {}
+      try {
+        sessionStorage.setItem(CHAT_TARGETS_STORAGE_KEY, serialized);
       } catch (_) {}
     }
 
@@ -4473,8 +4479,11 @@
       }
       if (alertBox) {
         alertBox.className = "alert show success";
+        const engLabel = parsed.engagement_name
+          ? ` (Vaka: ${parsed.engagement_name}${parsed.target ? ` · Hedef: ${parsed.target}` : ""})`
+          : "";
         alertBox.textContent =
-          "Kali Lab tarama çıktısı Uzman Sohbete aktarıldı. 'Danışmana Sor' ile çoklu ajan analizini başlatabilirsiniz.";
+          `Kali Lab tarama çıktısı Uzman Sohbete aktarıldı${engLabel}. 'Danışmana Sor' ile çoklu ajan analizini başlatabilirsiniz.`;
       }
       if (fromKali || requestedTab) {
         try {

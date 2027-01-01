@@ -104,6 +104,8 @@ ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "[::1
 MAX_REQUEST_BODY_BYTES: int = 25 * 1024 * 1024  # 25 MB (supports multipart attachments + base64 images)
 
 POLLINATIONS_IMAGE_BASE_URL: str = "https://image.pollinations.ai/prompt"
+HF_FLUX_IMAGE_URL: str = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
+HF_FLUX_MODEL_NAME: str = "FLUX.1-schnell"
 IMAGE_ASPECT_RATIO_MAP: dict[str, tuple[int, int]] = {
     "1:1": (1024, 1024),
     "16:9": (1280, 720),
@@ -2568,7 +2570,7 @@ def create_app(
 
     @application.post("/api/chat/image")
     def generate_free_chat_image(request: FreeChatImageRequest) -> dict[str, Any]:
-        """Generate a free image via Pollinations Flux API and return it as a base64 data URL."""
+        """Generate an image via Hugging Face FLUX.1-schnell (primary) with Pollinations fallback."""
         audit_logger, _, _ = _get_services()
         clean_prompt = request.prompt.strip()
         if not clean_prompt:
@@ -2582,6 +2584,97 @@ def create_app(
             clean_model = "flux"
 
         width, height = IMAGE_ASPECT_RATIO_MAP[request.aspect_ratio]
+
+        def _bytes_to_data_url(raw_data: bytes, raw_ct_header: str) -> tuple[str, str]:
+            mime_val = raw_ct_header.split(";")[0].strip().lower()
+            if not mime_val.startswith("image/"):
+                if raw_data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    mime_val = "image/png"
+                elif raw_data.startswith(b"RIFF") and raw_data[8:12] == b"WEBP":
+                    mime_val = "image/webp"
+                else:
+                    mime_val = "image/jpeg"
+            b64_val = base64.b64encode(raw_data).decode("ascii")
+            return f"data:{mime_val};base64,{b64_val}", mime_val
+
+        # 1. Primary generator: Hugging Face Inference API (FLUX.1-schnell) when HF_API_KEY is set
+        hf_api_key = os.getenv("HF_API_KEY", "").strip()
+        if hf_api_key:
+            try:
+                hf_resp = httpx.post(
+                    HF_FLUX_IMAGE_URL,
+                    headers={
+                        "Authorization": f"Bearer {hf_api_key}",
+                        "Accept": "image/jpeg, image/png, image/*",
+                        "Content-Type": "application/json",
+                        "User-Agent": "SiberAjan-FreeChat/3.5",
+                    },
+                    json={
+                        "inputs": clean_prompt,
+                        "parameters": {"width": width, "height": height},
+                    },
+                    timeout=60.0,
+                    follow_redirects=True,
+                )
+                hf_status = int(getattr(hf_resp, "status_code", 0) or 0)
+                hf_bytes = bytes(getattr(hf_resp, "content", b"") or b"")
+                hf_ct = str((getattr(hf_resp, "headers", {}) or {}).get("content-type", "") or "")
+                is_json_err = "application/json" in hf_ct.lower() or "text/html" in hf_ct.lower()
+                if (
+                    200 <= hf_status < 300
+                    and hf_bytes
+                    and len(hf_bytes) <= MAX_GENERATED_IMAGE_BYTES
+                    and not is_json_err
+                ):
+                    data_url, mime = _bytes_to_data_url(hf_bytes, hf_ct)
+                    audit_logger.log_event(
+                        agent_name="free_chat_image",
+                        action="image_generate",
+                        target=HF_FLUX_MODEL_NAME,
+                        status="COMPLETED",
+                        details={
+                            "provider": "huggingface",
+                            "aspect_ratio": request.aspect_ratio,
+                            "width": width,
+                            "height": height,
+                            "size_bytes": len(hf_bytes),
+                            "mime": mime,
+                        },
+                    )
+                    return {
+                        "image_data_url": data_url,
+                        "prompt": clean_prompt,
+                        "width": width,
+                        "height": height,
+                        "aspect_ratio": request.aspect_ratio,
+                        "model": HF_FLUX_MODEL_NAME,
+                        "provider": "huggingface",
+                    }
+                audit_logger.log_event(
+                    agent_name="free_chat_image",
+                    action="image_generate_fallback",
+                    target=HF_FLUX_MODEL_NAME,
+                    status="FALLBACK",
+                    details={
+                        "from_provider": "huggingface",
+                        "to_provider": "pollinations",
+                        "upstream_status": hf_status,
+                    },
+                )
+            except Exception as exc:
+                audit_logger.log_event(
+                    agent_name="free_chat_image",
+                    action="image_generate_fallback",
+                    target=HF_FLUX_MODEL_NAME,
+                    status="FALLBACK",
+                    details={
+                        "from_provider": "huggingface",
+                        "to_provider": "pollinations",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+
+        # 2. Fallback generator: Pollinations.ai
         seed = secrets.randbelow(2_147_483_647) + 1
         encoded_prompt = quote(clean_prompt, safe="")
         image_url = (
@@ -2603,7 +2696,11 @@ def create_app(
                 action="image_generate",
                 target=clean_model,
                 status="TIMEOUT",
-                details={"aspect_ratio": request.aspect_ratio, "error_type": type(exc).__name__},
+                details={
+                    "provider": "pollinations",
+                    "aspect_ratio": request.aspect_ratio,
+                    "error_type": type(exc).__name__,
+                },
             )
             raise HTTPException(
                 status_code=504,
@@ -2615,7 +2712,11 @@ def create_app(
                 action="image_generate",
                 target=clean_model,
                 status="FAILED",
-                details={"aspect_ratio": request.aspect_ratio, "error_type": type(exc).__name__},
+                details={
+                    "provider": "pollinations",
+                    "aspect_ratio": request.aspect_ratio,
+                    "error_type": type(exc).__name__,
+                },
             )
             raise HTTPException(
                 status_code=502,
@@ -2629,7 +2730,11 @@ def create_app(
                 action="image_generate",
                 target=clean_model,
                 status="FAILED",
-                details={"aspect_ratio": request.aspect_ratio, "upstream_status": status_code},
+                details={
+                    "provider": "pollinations",
+                    "aspect_ratio": request.aspect_ratio,
+                    "upstream_status": status_code,
+                },
             )
             raise HTTPException(
                 status_code=502,
@@ -2649,17 +2754,7 @@ def create_app(
             )
 
         raw_ct = str((getattr(resp, "headers", {}) or {}).get("content-type", "") or "")
-        mime = raw_ct.split(";")[0].strip().lower()
-        if not mime.startswith("image/"):
-            if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-                mime = "image/png"
-            elif raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
-                mime = "image/webp"
-            else:
-                mime = "image/jpeg"
-
-        b64_payload = base64.b64encode(raw_bytes).decode("ascii")
-        data_url = f"data:{mime};base64,{b64_payload}"
+        data_url, mime = _bytes_to_data_url(raw_bytes, raw_ct)
 
         audit_logger.log_event(
             agent_name="free_chat_image",
@@ -2667,6 +2762,7 @@ def create_app(
             target=clean_model,
             status="COMPLETED",
             details={
+                "provider": "pollinations",
                 "aspect_ratio": request.aspect_ratio,
                 "width": width,
                 "height": height,
@@ -2681,6 +2777,7 @@ def create_app(
             "height": height,
             "aspect_ratio": request.aspect_ratio,
             "model": clean_model,
+            "provider": "pollinations",
             "seed": seed,
         }
 

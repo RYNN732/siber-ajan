@@ -88,6 +88,24 @@ class TestSpecialistRegistryUnit:
         assert mode3 == "auto"
         assert len(broad_sel) == 3
 
+    def test_php_file_upload_reverse_shell_suid_binary_selects_web_and_linux_not_reverse_malware(
+        self,
+    ) -> None:
+        reg = SpecialistAgentRegistry()
+        sel, mode = reg.route_specialists(
+            task=(
+                "PHP web uygulamasında file upload + reverse shell + SUID binary "
+                "root yetki yükseltme risklerini doğrula."
+            )
+        )
+        assert mode == "auto"
+        chosen_ids = {s["profile"].id for s in sel}
+        assert "web_security" in chosen_ids
+        assert "linux_security" in chosen_ids
+        assert "reverse_malware" not in chosen_ids
+        assert "verification_reporting" not in chosen_ids
+        assert len(sel) == 2
+
 
 class TestSpecialistOrchestratorApiAndRbac:
     """End-to-end API tests for GET /api/agents, POST /api/agents/orchestrate, RBAC, and Free Chat isolation."""
@@ -177,9 +195,11 @@ class TestSpecialistOrchestratorApiAndRbac:
         assert "web_security" in combo_ids
         assert "linux_security" in combo_ids
         assert len(d_combo["selected_agents"]) <= 3
-        # N specialist fast calls + 1 master synthesis strong call
-        assert d_combo["llm_calls_count"] == len(d_combo["selected_agents"]) + 1
+        # Single unified structured strong-tier call protects against 429 rate limits
+        assert d_combo["llm_calls_count"] == 1
         assert calls[-1]["model"] == "mock-strong"
+        assert "web_security" in calls[-1]["messages"][0]["content"]
+        assert "linux_security" in calls[-1]["messages"][0]["content"]
         for a in d_combo["selected_agents"]:
             assert a["reason"]
             assert a["contribution"]
@@ -309,3 +329,62 @@ class TestSpecialistOrchestratorApiAndRbac:
             ).status_code
             == 200
         )
+
+    def test_orchestrator_falls_back_through_fallback_models_and_gemini_on_429(
+        self, tmp_path: Path
+    ) -> None:
+        audit_db = tmp_path / "logs" / "audit.db"
+        omni_tried: list[str] = []
+        gemini_tried: list[str] = []
+
+        class FakeRateLimit(Exception):
+            status_code = 429
+
+        def fake_omni_create(**kwargs):
+            omni_tried.append(kwargs["model"])
+            raise FakeRateLimit("429 Too Many Requests")
+
+        def fake_gemini_create(**kwargs):
+            gemini_tried.append(kwargs["model"])
+            return _fake_completion("Gemini üzerinden birleştirilmiş çoklu uzman yanıtı.")
+
+        client_llm = OmniRouteClient(
+            fast_model="omni/fast",
+            strong_model="omni/strong",
+            fallback_models=["omni/fb-1"],
+            gemini_api_key="fake-gemini-key",
+            gemini_vision_model="gemini-3.5-flash-lite",
+            audit_logger=AuditLogger(db_path=audit_db),
+        )
+        client_llm.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_omni_create)),
+            models=SimpleNamespace(list=lambda **_kw: SimpleNamespace(data=[])),
+        )
+        client_llm.gemini_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_gemini_create))
+        )
+
+        app = create_app(
+            reports_dir=tmp_path / "reports",
+            audit_db=audit_db,
+            memory_db=tmp_path / "logs" / "memory.db",
+            chat_db=tmp_path / "logs" / "chat_history.db",
+            llm_client=client_llm,
+            rate_limit_enabled=False,
+        )
+        res = TestClient(app).post(
+            "/api/agents/orchestrate",
+            json={
+                "task": "PHP web uygulamasında file upload ve Linux SUID binary kontrolü yap.",
+                "session_id": "orch-fb",
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["used_fallback"] is False
+        assert body["model_fallback_used"] is True
+        assert body["model"] == "gemini-3.5-flash-lite"
+        assert "Gemini üzerinden birleştirilmiş" in body["answer"]
+        assert "omni/strong" in omni_tried
+        assert "omni/fb-1" in omni_tried
+        assert gemini_tried == ["gemini-3.5-flash-lite"]

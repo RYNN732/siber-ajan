@@ -37,12 +37,14 @@ SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         id="web_security",
         name="Web & API Güvenliği Uzmanı",
         domain="Web Uygulama & API Güvenliği",
-        description="OWASP Top 10, SQLi, XSS, CSRF, SSRF, IDOR, JWT/OAuth ve HTTP başlık güvenliği analizi.",
+        description="OWASP Top 10, SQLi, XSS, CSRF, SSRF, IDOR, dosya yükleme (file upload), RCE, JWT/OAuth ve HTTP başlık güvenliği analizi.",
         keywords=[
-            "web", "http", "https", "api", "rest", "graphql", "sqli", "sql injection",
-            "xss", "csrf", "ssrf", "idor", "lfi", "rfi", "jwt", "oauth", "cookie",
-            "cors", "csp", "clickjacking", "zap", "owasp", "burp", "php", "flask",
-            "django", "nginx", "apache", "header", "endpoint", "login", "session",
+            "web", "web uygulaması", "http", "https", "api", "rest", "graphql",
+            "sqli", "sql injection", "xss", "csrf", "ssrf", "idor", "lfi", "rfi",
+            "file upload", "dosya yükleme", "web shell", "webshell", "rce",
+            "reverse shell", "jwt", "oauth", "cookie", "cors", "csp", "clickjacking",
+            "zap", "owasp", "burp", "php", "flask", "django", "nginx", "apache",
+            "header", "endpoint", "login", "session",
         ],
         system_instruction=(
             "Sen kıdemli bir Web Uygulama ve API Güvenliği (AppSec) uzmanısın. "
@@ -81,10 +83,10 @@ SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         description="Linux sistem sertleştirme, SUID/SGID, sudoers, capabilities, cron, systemd ve çekirdek güvenliği.",
         keywords=[
             "linux", "ubuntu", "debian", "kali", "centos", "rhel", "bash", "sh",
-            "suid", "sgid", "sudo", "sudoers", "cron", "crontab", "systemd",
-            "capabilities", "getcap", "passwd", "shadow", "sshd_config", "chmod",
-            "chown", "privesc", "yetki yükseltme", "kernel", "selinux", "apparmor",
-            "iptables", "ufw", "root", "/etc/",
+            "suid", "suid binary", "sgid", "sudo", "sudoers", "gtfobins", "cron",
+            "crontab", "systemd", "capabilities", "getcap", "passwd", "shadow",
+            "sshd_config", "chmod", "chown", "privesc", "yetki yükseltme", "kernel",
+            "selinux", "apparmor", "iptables", "ufw", "root", "/etc/",
         ],
         system_instruction=(
             "Sen kıdemli bir Linux Sistem Güvenliği ve Yetki Yükseltme (PrivEsc) analistisin. "
@@ -162,10 +164,11 @@ SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         domain="Tersine Mühendislik & Zararlı Yazılım Analizi",
         description="PE/ELF ikili statik analizi, entropi/packer tespiti, strings/import tablosu ve davranışsal triage.",
         keywords=[
-            "reverse", "tersine", "malware", "zararlı", "binary", "elf", "pe", "mz",
-            "exe", "dll", "ghidra", "radare2", "r2", "ida", "objdump", "readelf",
-            "strings", "packer", "upx", "entropy", "entropi", "obfuscated",
-            "shellcode", "disassembly", "assembly", "x86", "x64", "decompile", "yara",
+            "reverse engineering", "tersine mühendislik", "malware", "zararlı",
+            "zararlı yazılım", "ghidra", "radare2", "r2", "ida", "ida pro",
+            "objdump", "readelf", "packer", "upx", "entropy", "entropi",
+            "obfuscated", "shellcode", "disassembly", "assembly", "decompile",
+            "yara", "elf analizi", "pe analizi", "exe analizi", "dll analizi",
         ],
         system_instruction=(
             "Sen kıdemli bir Tersine Mühendislik ve Zararlı Yazılım Statik Analiz uzmanısın. "
@@ -223,10 +226,11 @@ SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         domain="Bulguları Doğrulama, Yanlış Pozitif Eleme & Raporlama",
         description="Yanlış pozitif ayıklama, CVSS/risk önceliklendirme, OWASP/MITRE eşleme, Quality Gate ve yönetici raporu.",
         keywords=[
-            "verify", "doğrula", "verification", "false positive", "yanlış pozitif",
-            "report", "rapor", "sarif", "pdf", "diff", "karşılaştır", "quality gate",
-            "policy", "suppression", "istisna", "owasp", "mitre", "att&ck", "compliance",
-            "uyumluluk", "cvss", "risk", "öncelik", "executive", "yönetici özeti",
+            "verification", "false positive", "yanlış pozitif", "fp eleme",
+            "rapor oluştur", "raporlama", "raporla", "sarif", "pdf rapor",
+            "diff", "rapor karşılaştır", "quality gate", "kalite kapısı",
+            "suppression", "istisna", "owasp top 10", "mitre", "att&ck",
+            "compliance", "uyumluluk", "cvss", "executive summary", "yönetici özeti",
         ],
         system_instruction=(
             "Sen kıdemli bir Güvenlik Doğrulama ve Kurumsal Raporlama uzmanısın. "
@@ -359,6 +363,19 @@ class SpecialistAgentRegistry:
                 ],
                 "auto",
             )
+
+        # Keep technical specialists ahead of generic verification_reporting unless explicitly requested
+        has_technical_hit = any(
+            item["profile"].id != "verification_reporting" and item["task_hits"] >= 1
+            for item in scored
+        )
+        if has_technical_hit:
+            scored = [
+                item
+                for item in scored
+                if item["profile"].id != "verification_reporting"
+                or item["task_hits"] >= 2
+            ]
 
         scored.sort(key=lambda item: (-item["score"], -item["task_hits"], item["profile"].id))
 

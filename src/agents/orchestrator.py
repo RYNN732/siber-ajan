@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -670,45 +671,139 @@ class OrchestratorAgent(BaseAgent):
         specialist_records: list[dict[str, Any]] = []
         final_answer = ""
 
-        # 4. Execute focused specialist analysis (1 call if single specialist; N fast + 1 strong synthesis if 2–3)
+        # Build resilient model chain: primary -> FALLBACK_MODELS -> FREE_CHAT_MODEL -> fast -> Gemini (if key set)
+        gemini_configured = bool(getattr(self.llm_client, "gemini_configured", False))
+        gemini_vision_mod = (
+            str(getattr(self.llm_client, "gemini_vision_model", "") or "").strip()
+            if gemini_configured
+            else ""
+        )
+        raw_fallbacks = list(getattr(self.llm_client, "fallback_models", []) or [])
+        if not raw_fallbacks:
+            env_fb = os.getenv("FALLBACK_MODELS", "").strip()
+            if env_fb:
+                raw_fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()]
+        env_free_mod = os.getenv("FREE_CHAT_MODEL", "").strip()
+
+        primary_model = str(
+            model
+            or (gemini_vision_mod if image_items else "")
+            or getattr(self.llm_client, "strong_model", "")
+            or "auto"
+        )
+        candidate_models: list[str] = []
+        gemini_chain = (
+            [gemini_vision_mod, "gemini-3.5-flash-lite", "gemini-flash-latest"]
+            if gemini_configured
+            else []
+        )
+        for cand in (
+            primary_model,
+            *(gemini_chain if image_items else []),
+            *raw_fallbacks,
+            env_free_mod,
+            str(getattr(self.llm_client, "fast_model", "") or "").strip(),
+            *(gemini_chain if not image_items else []),
+        ):
+            if cand and cand not in candidate_models:
+                candidate_models.append(cand)
+
+        # 4. Execute ONE unified structured strong-tier LLM call (rate-limit safe for 1–3 specialists)
         if len(selections) == 1:
             sel = selections[0]
             profile = sel["profile"]
-            sys_prompt = (
+            unified_sys_prompt = (
                 f"{profile.system_instruction}\n\n"
                 f"{PROMPT_INJECTION_GUARD_RULE}\n\n"
                 "Doğrudan teknik, net, çelişkisiz ve aksiyon alınabilir Türkçe yanıt ver."
             )
-            contribution = ""
-            if self._use_llm:
+            unified_user_prompt = shared_user_prompt
+            call_agent_label = f"specialist:{profile.id}"
+        else:
+            specialist_briefs: list[str] = []
+            for idx, sel in enumerate(selections, start=1):
+                prof = sel["profile"]
+                tools_str = ", ".join(prof.recommended_tools)
+                specialist_briefs.append(
+                    f"### Uzman {idx}: {prof.name} (`{prof.id}` — {prof.domain})\n"
+                    f"- Talimat: {prof.system_instruction}\n"
+                    f"- Seçim Nedeni: {sel['reason']}\n"
+                    f"- Önerilen Araçlar: {tools_str}"
+                )
+            unified_sys_prompt = (
+                "Sen Siber Ajan Ana Yönetici Ajanısın (Master Orchestrator). "
+                "Aşağıda görevlendirilen uzman alt ajanların her birinin perspektifini tek bir yapılandırılmış, "
+                "çelişkilerden arındırılmış, tekrarsız ve önceliklendirilmiş Türkçe teknik yanıtta birleştir.\n\n"
+                "Yanıt formatı:\n"
+                "1) Her seçilen uzman için kısa ve somut bir alt başlık (doğrulama adımları, kritik kontroller, net teknik analiz).\n"
+                "2) Sonunda tüm uzmanların bulgularını birleştiren **Bütünleşik Öncelikli Aksiyon Planı**.\n\n"
+                + "\n\n".join(specialist_briefs)
+                + f"\n\n{PROMPT_INJECTION_GUARD_RULE}"
+            )
+            unified_user_prompt = shared_user_prompt
+            call_agent_label = self.name
+
+        if self._use_llm:
+            tried_models: set[str] = set()
+            for cand in candidate_models:
+                if cand in tried_models:
+                    continue
+                chat_kwargs: dict[str, Any] = {
+                    "system_prompt": unified_sys_prompt,
+                    "user_prompt": unified_user_prompt,
+                    "model": cand,
+                    "tier": "strong",
+                    "agent_name": call_agent_label,
+                    "target": f"orchestrate:{norm_session}",
+                }
+                if history_messages:
+                    chat_kwargs["history_messages"] = history_messages
+                if image_items:
+                    chat_kwargs["image_blocks"] = image_items
+
                 try:
-                    chat_kwargs: dict[str, Any] = {
-                        "system_prompt": sys_prompt,
-                        "user_prompt": shared_user_prompt,
-                        "model": model,
-                        "tier": "strong",
-                        "agent_name": f"specialist:{profile.id}",
-                        "target": f"orchestrate:{norm_session}",
-                    }
-                    if history_messages:
-                        chat_kwargs["history_messages"] = history_messages
-                    if image_items:
-                        chat_kwargs["image_blocks"] = image_items
-                    final_answer = self.llm_client.chat(**chat_kwargs).strip()
+                    raw_reply = self.llm_client.chat(**chat_kwargs)
                     llm_calls_count += 1
                     self._accumulate_usage(total_usage)
-                    selected_model = str(
-                        getattr(self.llm_client, "last_model", "") or selected_model
-                    )
-                    model_fallback_used = bool(
-                        getattr(self.llm_client, "last_fallback_used", False)
-                    )
-                    contribution = final_answer[:260]
-                except Exception:
-                    used_fallback = True
-            else:
-                used_fallback = True
+                    for attempted in getattr(self.llm_client, "last_attempted_models", []) or [cand]:
+                        tried_models.add(str(attempted))
+                    tried_models.add(cand)
 
+                    cleaned_reply = str(raw_reply or "").strip()
+                    if cleaned_reply:
+                        final_answer = cleaned_reply
+                        selected_model = str(
+                            getattr(self.llm_client, "last_model", "") or cand
+                        )
+                        model_fallback_used = (selected_model != primary_model) or bool(
+                            getattr(self.llm_client, "last_fallback_used", False)
+                        )
+                        break
+                except Exception as exc:
+                    for attempted in getattr(self.llm_client, "last_attempted_models", []) or [cand]:
+                        tried_models.add(str(attempted))
+                    tried_models.add(cand)
+                    remaining = [m for m in candidate_models if m not in tried_models]
+                    if remaining:
+                        self.audit_logger.log_event(
+                            agent_name=self.name,
+                            action="orchestrator_fallback",
+                            target=f"orchestrate:{norm_session}",
+                            status="FALLBACK",
+                            details={
+                                "failed_model": cand,
+                                "next_model": remaining[0],
+                                "error_type": type(exc).__name__,
+                            },
+                        )
+
+        for sel in selections:
+            profile = sel["profile"]
+            contrib = (
+                f"{profile.domain} analizi bütünleşik yanıta dahil edildi."
+                if final_answer
+                else f"{profile.domain} uzman kontrol listesi ve araçları önerildi."
+            )
             specialist_records.append(
                 {
                     "id": profile.id,
@@ -717,101 +812,9 @@ class OrchestratorAgent(BaseAgent):
                     "reason": sel["reason"],
                     "matched_keywords": sel["matched_keywords"],
                     "recommended_tools": list(profile.recommended_tools),
-                    "contribution": contribution or f"{profile.domain} perspektifi uygulandı.",
+                    "contribution": contrib,
                 }
             )
-        else:
-            # 2 or 3 specialists: gather concise domain analyses, then synthesize cleanly
-            specialist_outputs: list[str] = []
-            for sel in selections:
-                profile = sel["profile"]
-                spec_sys = (
-                    f"{profile.system_instruction}\n\n"
-                    f"{PROMPT_INJECTION_GUARD_RULE}\n\n"
-                    "Yalnızca kendi uzmanlık alanınla ilgili en kritik 3–5 bulguyu, doğrulama adımını "
-                    "ve somut çözüm önerisini kısa, yoğun ve teknik Türkçe maddelerle yaz."
-                )
-                spec_text = ""
-                if self._use_llm:
-                    try:
-                        spec_kwargs: dict[str, Any] = {
-                            "system_prompt": spec_sys,
-                            "user_prompt": shared_user_prompt,
-                            "model": model if image_items else None,
-                            "tier": "fast",
-                            "agent_name": f"specialist:{profile.id}",
-                            "target": f"orchestrate:{norm_session}",
-                            "max_tokens": 1400,
-                        }
-                        if image_items:
-                            spec_kwargs["image_blocks"] = image_items
-                        spec_text = self.llm_client.chat(**spec_kwargs).strip()
-                        llm_calls_count += 1
-                        self._accumulate_usage(total_usage)
-                    except Exception:
-                        spec_text = ""
-
-                short_contrib = (
-                    spec_text[:240].replace("\n", " ").strip()
-                    if spec_text
-                    else f"{profile.domain} uzman kontrol listesi ve araçları önerildi."
-                )
-                specialist_records.append(
-                    {
-                        "id": profile.id,
-                        "name": profile.name,
-                        "domain": profile.domain,
-                        "reason": sel["reason"],
-                        "matched_keywords": sel["matched_keywords"],
-                        "recommended_tools": list(profile.recommended_tools),
-                        "contribution": short_contrib,
-                    }
-                )
-                if spec_text:
-                    specialist_outputs.append(
-                        f"## [{profile.name} ({profile.id})]\n{spec_text}"
-                    )
-
-            if self._use_llm and specialist_outputs:
-                synth_sys = (
-                    "Sen Siber Ajan Ana Yönetici Ajanısın (Master Orchestrator). "
-                    "Aşağıdaki uzman alt ajanların analizlerini tek bir tutarlı, çelişkilerden arındırılmış, "
-                    "tekrarsız ve önceliklendirilmiş Türkçe teknik yanıtta birleştir. "
-                    "Gerektiğinde adım adım komutları ve kod/yapılandırma çözümlerini net şekilde sun.\n\n"
-                    f"{PROMPT_INJECTION_GUARD_RULE}"
-                )
-                synth_user = (
-                    f"{shared_user_prompt}\n\n"
-                    "### Uzman Alt Ajan Analizleri\n\n"
-                    + "\n\n".join(specialist_outputs)
-                )
-                try:
-                    synth_kwargs: dict[str, Any] = {
-                        "system_prompt": synth_sys,
-                        "user_prompt": synth_user,
-                        "model": model,
-                        "tier": "strong",
-                        "agent_name": self.name,
-                        "target": f"orchestrate:{norm_session}",
-                    }
-                    if history_messages:
-                        synth_kwargs["history_messages"] = history_messages
-                    if image_items:
-                        synth_kwargs["image_blocks"] = image_items
-                    final_answer = self.llm_client.chat(**synth_kwargs).strip()
-                    llm_calls_count += 1
-                    self._accumulate_usage(total_usage)
-                    selected_model = str(
-                        getattr(self.llm_client, "last_model", "") or selected_model
-                    )
-                    model_fallback_used = bool(
-                        getattr(self.llm_client, "last_fallback_used", False)
-                    )
-                except Exception:
-                    final_answer = "\n\n".join(specialist_outputs)
-                    used_fallback = True
-            else:
-                used_fallback = True
 
         if not final_answer:
             used_fallback = True

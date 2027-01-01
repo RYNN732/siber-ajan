@@ -190,6 +190,7 @@ class TestFreeChatModelsEndpointAndUi:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("FREE_CHAT_MODEL", "")
+        monkeypatch.setenv("GEMINI_API_KEY", "")
         audit_db = tmp_path / "logs" / "audit.db"
 
         # 1. Remote OmniRoute /v1/models succeeds
@@ -403,7 +404,9 @@ class TestFreeChatModelsEndpointAndUi:
         ]
 
         fb_events = [
-            e for e in audit_logger.get_events(limit=20) if e.action == "free_chat_fallback"
+            e
+            for e in audit_logger.get_events(limit=20)
+            if e.action in {"free_chat_fallback", "llm_fallback"}
         ]
         assert len(fb_events) == 2
 

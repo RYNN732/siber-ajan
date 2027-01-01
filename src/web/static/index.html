@@ -4,6 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Siber Ajan — Yerel Yönetim Paneli</title>
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+    crossorigin="anonymous"
+  />
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+    crossorigin="anonymous"
+  ></script>
   <style>
     :root {
       --bg-primary: #0b1120;
@@ -874,6 +884,25 @@
       background: rgba(56, 189, 248, 0.12);
       border: 1px solid rgba(56, 189, 248, 0.3);
       color: #bae6fd;
+    }
+
+    .katex-block {
+      margin: 10px 0;
+      padding: 8px 10px;
+      overflow-x: auto;
+      text-align: center;
+      background: rgba(15, 23, 42, 0.45);
+      border-radius: 6px;
+    }
+
+    .katex-fallback {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #e0f2fe;
+    }
+
+    .free-chat-body .katex {
+      color: #f8fafc;
+      font-size: 1.04em;
     }
 
     .diff-card .num {
@@ -2175,13 +2204,21 @@
         thread.innerHTML = data.messages
           .map((msg) => {
             const { bodyText, attachBadge } = splitAttachmentNote(msg.message);
+            const isUser = msg.role === "user";
+            const modelBadge =
+              !isUser && msg.model
+                ? `<span class="free-model-badge">${escapeHtml(msg.model)}</span>`
+                : "";
             return `
           <div class="chat-bubble ${escapeHtml(msg.role)}">
             <div class="memory-header">
-              <span class="pill ${msg.role === "user" ? "pill-info" : "pill-ok"}">${msg.role === "user" ? "Kullanıcı" : "Uzman Danışman"}</span>
-              <span class="muted">${escapeHtml(msg.created_at)}${msg.model ? " · " + escapeHtml(msg.model) : ""}</span>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span class="pill ${isUser ? "pill-info" : "pill-ok"}">${isUser ? "Kullanıcı" : "Uzman Danışman"}</span>
+                ${modelBadge}
+              </div>
+              <span class="muted">${escapeHtml(msg.created_at)}</span>
             </div>
-            <pre>${escapeHtml(bodyText)}</pre>
+            <div class="free-chat-body">${renderFreeChatMarkdown(bodyText)}</div>
             ${attachBadge ? `<div class="attach-msg-badge">${escapeHtml(attachBadge)}</div>` : ""}
             ${msg.tool_output ? `<div class="muted" style="margin-top:6px;">[Ekli Çıktı: ${msg.tool_output.length} karakter]</div>` : ""}
           </div>`;
@@ -3096,23 +3133,89 @@
       return sid;
     }
 
+    function renderLatexSafe(expr, displayMode) {
+      const cleaned = String(expr || "").trim();
+      if (!cleaned) return "";
+      if (window.katex && typeof window.katex.renderToString === "function") {
+        try {
+          const rendered = window.katex.renderToString(cleaned, {
+            displayMode: Boolean(displayMode),
+            throwOnError: false,
+            strict: false,
+            trust: false,
+          });
+          return displayMode ? `<div class="katex-block">${rendered}</div>` : rendered;
+        } catch (_err) {
+          // Graceful fallback below
+        }
+      }
+      const rawFallback = displayMode ? `$$${cleaned}$$` : `$${cleaned}$`;
+      return displayMode
+        ? `<div class="katex-block katex-fallback">${escapeHtml(rawFallback)}</div>`
+        : `<span class="katex-fallback">${escapeHtml(rawFallback)}</span>`;
+    }
+
     function renderFreeChatMarkdown(rawText) {
       const text = String(rawText || "");
       const codeBlocks = [];
-      const withPlaceholders = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
+      const inlineCodes = [];
+      const mathTokens = [];
+
+      // 1. Protect fenced code blocks FIRST so bash/PowerShell $VARS are never altered
+      let working = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, (_m, lang, code) => {
         const idx = codeBlocks.length;
         const langAttr = lang ? ` data-lang="${escapeHtml(lang)}"` : "";
-        codeBlocks.push(`<pre class="md-code-block"${langAttr}><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+        codeBlocks.push(
+          `<pre class="md-code-block"${langAttr}><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`
+        );
         return `__FREE_CODE_BLOCK_${idx}__`;
       });
 
-      let html = escapeHtml(withPlaceholders);
-      html = html.replace(/`([^`\n]+)`/g, '<code class="md-inline-code">$1</code>');
+      // 2. Protect inline code spans BEFORE math parsing
+      working = working.replace(/`([^`\n]+)`/g, (_m, code) => {
+        const idx = inlineCodes.length;
+        inlineCodes.push(`<code class="md-inline-code">${escapeHtml(code)}</code>`);
+        return `__FREE_INLINE_CODE_${idx}__`;
+      });
+
+      // 3. Render block math ($$...$$ and \[...\]) outside code
+      working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr) => {
+        const idx = mathTokens.length;
+        mathTokens.push(renderLatexSafe(expr, true));
+        return `__FREE_MATH_TOKEN_${idx}__`;
+      });
+      working = working.replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr) => {
+        const idx = mathTokens.length;
+        mathTokens.push(renderLatexSafe(expr, true));
+        return `__FREE_MATH_TOKEN_${idx}__`;
+      });
+
+      // 4. Render inline math ($...$ and \(...\)) outside code without mangling currency ($5 and $10)
+      working = working.replace(/\\\(([^)\n]+?)\\\)/g, (_m, expr) => {
+        const idx = mathTokens.length;
+        mathTokens.push(renderLatexSafe(expr, false));
+        return `__FREE_MATH_TOKEN_${idx}__`;
+      });
+      working = working.replace(/(^|[^\\])\$(?!\s)([^\$\n]+?)(?<!\s)\$(?!\d)/g, (_m, prefix, expr) => {
+        const idx = mathTokens.length;
+        mathTokens.push(renderLatexSafe(expr, false));
+        return `${prefix}__FREE_MATH_TOKEN_${idx}__`;
+      });
+
+      // 5. Escape remaining prose safely and format bold + line breaks
+      let html = escapeHtml(working);
       html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
       html = html.replace(/\n/g, "<br/>");
 
+      // 6. Restore protected math & code placeholders
+      mathTokens.forEach((mHtml, idx) => {
+        html = html.replace(`__FREE_MATH_TOKEN_${idx}__`, () => mHtml);
+      });
+      inlineCodes.forEach((cHtml, idx) => {
+        html = html.replace(`__FREE_INLINE_CODE_${idx}__`, () => cHtml);
+      });
       codeBlocks.forEach((blockHtml, idx) => {
-        html = html.replace(`__FREE_CODE_BLOCK_${idx}__`, blockHtml);
+        html = html.replace(`__FREE_CODE_BLOCK_${idx}__`, () => blockHtml);
       });
       return html;
     }

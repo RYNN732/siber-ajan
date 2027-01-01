@@ -336,7 +336,14 @@ class SecurityAdvisorAgent(BaseAgent):
         llm_error_type: str | None = None
         token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         selected_model = str(
-            model or getattr(self.llm_client, "strong_model", "") or "auto"
+            model
+            or (
+                getattr(self.llm_client, "gemini_vision_model", "")
+                if (image_items and getattr(self.llm_client, "gemini_configured", False))
+                else ""
+            )
+            or getattr(self.llm_client, "strong_model", "")
+            or "auto"
         )
         try:
             max_tokens = int(context.get("max_tokens") or DEFAULT_ADVISOR_MAX_TOKENS)

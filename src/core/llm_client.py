@@ -15,6 +15,10 @@ DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TIMEOUT_SECONDS = 45.0
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_VISION_FALLBACKS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-flash-latest",
+)
 
 
 def _extract_token_usage(response: Any) -> dict[str, int]:
@@ -62,11 +66,14 @@ def _is_retryable_model_error(exc: Exception) -> bool:
         return True
 
     status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int) and status_code in {408, 429, 500, 502, 503, 504}:
+    if isinstance(status_code, int) and status_code in {404, 408, 429, 500, 502, 503, 504}:
         return True
 
     cls_name = type(exc).__name__.lower()
-    if any(tok in cls_name for tok in ("timeout", "ratelimit", "connection", "internalserver", "apierror")):
+    if any(
+        tok in cls_name
+        for tok in ("timeout", "ratelimit", "connection", "internalserver", "apierror", "notfound")
+    ):
         return True
 
     msg = str(exc).lower()
@@ -269,12 +276,23 @@ class OmniRouteClient:
 
         model_chain = self.build_model_chain(model=model, tier=tier)
         if image_blocks and self.gemini_configured:
+            gemini_candidates: list[str] = [self.gemini_vision_model]
+            for fb_gem in DEFAULT_GEMINI_VISION_FALLBACKS:
+                if fb_gem not in gemini_candidates:
+                    gemini_candidates.append(fb_gem)
             if not model or self._is_gemini_model(model):
-                if self.gemini_vision_model in model_chain:
-                    model_chain.remove(self.gemini_vision_model)
-                model_chain.insert(0, self.gemini_vision_model)
-            elif self.gemini_vision_model not in model_chain:
-                model_chain.append(self.gemini_vision_model)
+                reordered: list[str] = []
+                for g_mod in ([model] if (model and self._is_gemini_model(model)) else []) + gemini_candidates:
+                    if g_mod and g_mod not in reordered:
+                        reordered.append(g_mod)
+                for existing in model_chain:
+                    if existing not in reordered:
+                        reordered.append(existing)
+                model_chain = reordered
+            else:
+                for g_mod in gemini_candidates:
+                    if g_mod not in model_chain:
+                        model_chain.append(g_mod)
 
         self.last_attempted_models = []
         self.last_fallback_used = False

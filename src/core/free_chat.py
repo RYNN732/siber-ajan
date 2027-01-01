@@ -176,11 +176,14 @@ class FreeChatService:
         active_system_prompt = custom_prompt or DEFAULT_FREE_CHAT_SYSTEM_PROMPT
         explicit_model = str(model or "").strip()
         env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
+        gemini_configured = bool(getattr(self.llm_client, "gemini_configured", False))
         gemini_vision = (
             str(getattr(self.llm_client, "gemini_vision_model", "") or "").strip()
-            if (image_items and getattr(self.llm_client, "gemini_configured", False))
+            if (image_items and gemini_configured)
             else ""
         )
+        # When images are attached and GEMINI_API_KEY is configured, prioritize Gemini Vision
+        # unless the user explicitly specified a custom non-default model.
         primary_model = (
             explicit_model
             or gemini_vision
@@ -195,9 +198,15 @@ class FreeChatService:
             env_fb = os.getenv("FALLBACK_MODELS", "").strip()
             if env_fb:
                 raw_fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()]
+        gemini_fallbacks = (
+            ["gemini-3.5-flash-lite", "gemini-flash-latest"]
+            if (image_items and gemini_configured)
+            else []
+        )
         for cand in (
             primary_model,
             gemini_vision,
+            *gemini_fallbacks,
             env_free_model,
             *raw_fallbacks,
             str(getattr(self.llm_client, "strong_model", "") or "").strip(),

@@ -213,7 +213,7 @@ class TestMultimodalApiVisionAndChatIsolation:
         )
         client = TestClient(app)
 
-        # 1. Dashboard UI includes attachment controls in both tabs
+        # 1. Dashboard UI includes attachment controls & KaTeX math rendering in both tabs
         home_html = client.get("/").text
         for marker in (
             "chat-attach-dropzone",
@@ -221,6 +221,14 @@ class TestMultimodalApiVisionAndChatIsolation:
             "free-attach-dropzone",
             "free-attach-btn",
             "/api/attachments/parse",
+            "katex.min.css",
+            "katex.min.js",
+            "renderLatexSafe",
+            "katex.renderToString",
+            "katex-fallback",
+            "__FREE_CODE_BLOCK_",
+            "__FREE_INLINE_CODE_",
+            "__FREE_MATH_TOKEN_",
         ):
             assert marker in home_html
 
@@ -373,3 +381,90 @@ class TestMultimodalApiVisionAndChatIsolation:
             ).status_code
             == 200
         )
+
+    def test_vision_404_failover_routes_to_gemini_vision_fallback_and_returns_actual_model_name(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("FREE_CHAT_MODEL", "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+        audit_db = tmp_path / "logs" / "audit.db"
+        chat_db = tmp_path / "logs" / "chat_history.db"
+
+        class FakeNotFoundError(Exception):
+            status_code = 404
+
+        gemini_attempted: list[str] = []
+        omni_attempted: list[str] = []
+
+        def fake_gemini_create(**kwargs):
+            m = kwargs["model"]
+            gemini_attempted.append(m)
+            if m == "gemini-2.5-flash":
+                raise FakeNotFoundError("404 models/gemini-2.5-flash no longer available")
+            return _fake_completion("Formül sonucu: $\\sigma = 1.25$ ve $\\bar{x} = 10$.")
+
+        def fake_omni_create(**kwargs):
+            omni_attempted.append(kwargs["model"])
+            return _fake_completion("OmniRoute text fallback")
+
+        client_llm = OmniRouteClient(
+            strong_model="env/strong",
+            fast_model="env/fast",
+            fallback_models=["env/text-fallback"],
+            gemini_api_key="fake-gemini-key",
+            gemini_vision_model="gemini-2.5-flash",
+            audit_logger=AuditLogger(db_path=audit_db),
+        )
+        client_llm.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_omni_create)),
+            models=SimpleNamespace(list=lambda **_kw: SimpleNamespace(data=[])),
+        )
+        client_llm.gemini_client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_gemini_create))
+        )
+
+        app = create_app(
+            reports_dir=tmp_path / "reports",
+            audit_db=audit_db,
+            memory_db=tmp_path / "logs" / "memory.db",
+            chat_db=chat_db,
+            llm_client=client_llm,
+            rate_limit_enabled=False,
+        )
+        client = TestClient(app)
+
+        # 1. Serbest Sohbet with image: gemini-2.5-flash (404) -> gemini-3.5-flash-lite (200)
+        res_free = client.post(
+            "/api/chat/free",
+            data={"message": "Görseldeki formülü çöz", "session_id": "free_katex_vision"},
+            files=[("files", ("formula.png", MINIMAL_PNG, "image/png"))],
+        )
+        assert res_free.status_code == 200
+        d_free = res_free.json()
+        assert d_free["model"] == "gemini-3.5-flash-lite"
+        assert d_free["model_fallback_used"] is True
+        assert omni_attempted == []
+        assert gemini_attempted[:2] == ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
+
+        # Verify persisted history also carries the actual vision model name for the UI badge
+        hist_free = client.get(
+            "/api/chat/history", params={"session_id": "free_katex_vision"}
+        ).json()
+        assistant_msgs = [m for m in hist_free["messages"] if m["role"] == "assistant"]
+        assert assistant_msgs[-1]["model"] == "gemini-3.5-flash-lite"
+
+        # 2. Uzman Sohbet with image: also fails over cleanly to gemini-3.5-flash-lite and reports it
+        res_adv = client.post(
+            "/api/chat",
+            data={"question": "Ekran görüntüsündeki hatayı incele", "session_id": "ctf_katex_vision"},
+            files=[("files", ("error.png", MINIMAL_PNG, "image/png"))],
+        )
+        assert res_adv.status_code == 200
+        d_adv = res_adv.json()
+        assert d_adv["model"] == "gemini-3.5-flash-lite"
+        assert omni_attempted == []
+
+        hist_adv = client.get(
+            "/api/chat/history", params={"session_id": "ctf_katex_vision"}
+        ).json()
+        adv_assistant = [m for m in hist_adv["messages"] if m["role"] == "assistant"]
+        assert adv_assistant[-1]["model"] == "gemini-3.5-flash-lite"

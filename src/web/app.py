@@ -27,6 +27,10 @@ from pydantic import BaseModel, Field, ValidationError
 from src.agents.advisor_agent import SecurityAdvisorAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.reporting_agent import ReportingAgent
+from src.agents.specialist_agents import (
+    MAX_ORCHESTRATED_SPECIALISTS,
+    SpecialistAgentRegistry,
+)
 from src.agents.verification_agent import VerificationAgent
 from src.core.attachments import (
     AttachmentError,
@@ -91,6 +95,7 @@ HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
         "/api/reports/import",
         "/api/reports/import/start",
         "/api/attachments/parse",
+        "/api/agents/orchestrate",
         "/api/auth/login",
         "/api/chat",
         "/api/chat/free",
@@ -289,6 +294,21 @@ class FreeChatRequest(BaseModel):
         default_factory=list,
         description="Optional parsed file/image attachments from /api/attachments/parse.",
     )
+
+
+class OrchestrateRequest(BaseModel):
+    """Request payload for the Master Orchestrator multi-specialist endpoint."""
+
+    task: str = Field(default="", max_length=20000, description="User security task or question.")
+    session_id: str = Field(default="default", min_length=1, max_length=64)
+    selected_agents: list[str] = Field(
+        default_factory=list,
+        description="Optional manual specialist agent IDs (up to 3). Empty => Master Orchestrator auto-selects.",
+    )
+    model: Optional[str] = Field(default=None, max_length=160)
+    report_name: Optional[str] = Field(default=None)
+    include_latest_report: bool = Field(default=False)
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ReportImportRequest(BaseModel):
@@ -1617,6 +1637,112 @@ def create_app(
                 )
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return parsed_list
+
+    specialist_registry = SpecialistAgentRegistry()
+
+    @application.get("/api/agents")
+    def list_specialist_agents() -> dict[str, Any]:
+        """Return all registered specialist agent profiles."""
+        profiles = specialist_registry.list_public()
+        return {
+            "count": len(profiles),
+            "max_selectable": MAX_ORCHESTRATED_SPECIALISTS,
+            "agents": profiles,
+        }
+
+    @application.post("/api/agents/orchestrate")
+    async def orchestrate_specialist_agents(raw_request: Request) -> dict[str, Any]:
+        """Run Master Orchestrator over 1–3 relevant specialist agents (JSON or multipart/form-data)."""
+        audit_logger, knowledge_base, registry = _get_services()
+        content_type = (raw_request.headers.get("content-type") or "").lower()
+
+        if "multipart/form-data" in content_type:
+            form = await raw_request.form()
+            uploads = [v for k, v in form.multi_items() if k in {"files", "file"} and hasattr(v, "read")]
+            parsed_attachments = await _parse_uploaded_files(
+                uploads,
+                audit_logger=audit_logger,
+                source_action="orchestrator_attachment",
+            )
+            raw_selected = str(form.get("selected_agents") or "").strip()
+            selected_list: list[str] = []
+            if raw_selected:
+                try:
+                    parsed_sel = json.loads(raw_selected)
+                    if isinstance(parsed_sel, list):
+                        selected_list = [str(x).strip() for x in parsed_sel if str(x).strip()]
+                except json.JSONDecodeError:
+                    selected_list = [s.strip() for s in raw_selected.split(",") if s.strip()]
+            raw_inc = str(form.get("include_latest_report") or "").strip().lower()
+            try:
+                request = OrchestrateRequest(
+                    task=str(form.get("task") or form.get("question") or ""),
+                    session_id=str(form.get("session_id") or "default").strip() or "default",
+                    selected_agents=selected_list,
+                    model=(str(form.get("model") or "").strip() or None),
+                    report_name=(str(form.get("report_name") or "").strip() or None),
+                    include_latest_report=raw_inc in {"1", "true", "yes", "on"},
+                    attachments=parsed_attachments,
+                )
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail="Geçersiz orkestrasyon isteği.") from exc
+        else:
+            try:
+                body_json = await raw_request.json()
+                request = OrchestrateRequest(**(body_json if isinstance(body_json, dict) else {}))
+            except (json.JSONDecodeError, ValidationError, TypeError) as exc:
+                raise HTTPException(status_code=422, detail="Geçersiz JSON orkestrasyon isteği.") from exc
+
+        if not request.task.strip() and not request.attachments:
+            raise HTTPException(
+                status_code=400,
+                detail="Görev metni veya en az bir dosya/görsel eki gereklidir.",
+            )
+
+        report_context: dict[str, Any] | None = None
+        selected_report_name = (request.report_name or "").strip()
+        if not selected_report_name and request.include_latest_report:
+            for item in _list_report_files(reports_path):
+                fname = str(item.get("filename") or "")
+                if fname.lower().endswith((".md", ".json")):
+                    selected_report_name = fname
+                    break
+
+        if selected_report_name:
+            report_file = _safe_resolve_report(reports_path, selected_report_name)
+            if report_file.suffix.lower() not in {".md", ".json"}:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Orkestratör bağlamına yalnızca .md veya .json raporları eklenebilir.",
+                )
+            diff_engine = ReportDiffEngine(security_guard=SecurityGuard())
+            rep_target, rep_findings = diff_engine.load_report_findings(report_file)
+            report_context = {
+                "report_name": report_file.name,
+                "target": rep_target,
+                "findings": rep_findings,
+            }
+
+        chat_store = _get_chat_store()
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
+        orchestrator = OrchestratorAgent(
+            llm_client=client,
+            audit_logger=audit_logger,
+            tool_registry=registry,
+            knowledge_base=knowledge_base,
+        )
+        try:
+            return orchestrator.orchestrate_task(
+                task=request.task,
+                session_id=request.session_id,
+                selected_agents=request.selected_agents or None,
+                attachments=request.attachments,
+                report_context=report_context,
+                chat_history=chat_store,
+                model=request.model,
+            )
+        except (ValueError, AttachmentError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @application.post("/api/attachments/parse")
     async def parse_attachments_endpoint(

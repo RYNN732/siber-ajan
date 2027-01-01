@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,17 @@ from src.agents.code_agent import SourceCodeAnalysisAgent
 from src.agents.forensics_agent import DigitalForensicsAgent
 from src.agents.os_agent import OSSecurityAgent
 from src.agents.reporting_agent import ReportingAgent
+from src.agents.specialist_agents import (
+    MAX_ORCHESTRATED_SPECIALISTS,
+    SpecialistAgentRegistry,
+)
 from src.agents.verification_agent import VerificationAgent
+from src.core.attachments import normalize_chat_attachments
 from src.core.audit import AuditLogger
+from src.core.chat_history import ChatHistoryStore
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
+from src.core.security_guard import PROMPT_INJECTION_GUARD_RULE, SecurityGuard
 from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
@@ -102,6 +110,9 @@ class OrchestratorAgent(BaseAgent):
             audit_logger=self.audit_logger,
             use_llm=use_llm,
         )
+        self.specialist_registry = SpecialistAgentRegistry()
+        self.security_guard = SecurityGuard()
+        self._use_llm = use_llm
 
     @property
     def name(self) -> str:
@@ -522,3 +533,346 @@ class OrchestratorAgent(BaseAgent):
     def run(self, context: dict[str, Any]) -> AgentResult:
         """Convenience alias for :meth:`execute`."""
         return self.execute(context)
+
+    def _accumulate_usage(self, totals: dict[str, int]) -> None:
+        usage = self._read_last_token_usage()
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            totals[key] += int(usage.get(key, 0))
+
+    @staticmethod
+    def _build_offline_orchestration_answer(
+        task: str,
+        specialist_records: list[dict[str, Any]],
+    ) -> str:
+        lines = [
+            "LLM sunucusuna şu anda erişilemediği için Ana Yönetici Ajan tarafından "
+            "çevrimdışı çoklu uzman analiz özeti oluşturulmuştur:",
+            "",
+            f"**Görev:** {task}",
+            "",
+            "**Görevlendirilen Uzman Ajanlar ve Önerilen Araçlar:**",
+        ]
+        for idx, rec in enumerate(specialist_records, start=1):
+            tools = ", ".join(rec.get("recommended_tools") or [])
+            lines.append(
+                f"{idx}. **{rec['name']}** (`{rec['id']}`) — {rec['domain']}  \n"
+                f"   - *Seçim Nedeni:* {rec['reason']}  \n"
+                f"   - *Önerilen Araçlar:* {tools}"
+            )
+        return "\n".join(lines)
+
+    def orchestrate_task(
+        self,
+        *,
+        task: str = "",
+        session_id: str = "default",
+        selected_agents: list[str] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+        report_context: dict[str, Any] | None = None,
+        chat_history: ChatHistoryStore | None = None,
+        model: str | None = None,
+        max_agents: int = MAX_ORCHESTRATED_SPECIALISTS,
+    ) -> dict[str, Any]:
+        """Master Orchestrator: route task to 1–3 relevant specialists and synthesize one unified answer."""
+        text_docs, image_items, attachment_names = normalize_chat_attachments(attachments)
+        clean_task = str(task or "").strip()
+        if not clean_task and not attachment_names:
+            raise ValueError("Görev metni veya en az bir dosya/görsel eki gereklidir.")
+
+        effective_task = (
+            clean_task or "Eklenen dosya ve görselleri çoklu uzman ajan perspektifiyle analiz et."
+        )
+        norm_session = str(session_id or "default").strip() or "default"
+        history_store = chat_history or ChatHistoryStore(
+            db_path=self.audit_logger.db_path.parent / "chat_history.db"
+        )
+
+        # Gather text context from attachments + optional report for accurate specialist routing
+        raw_attachment_text = "\n\n".join(
+            f"=== Dosya: {doc['filename']} ===\n{doc['extracted_text']}"
+            for doc in text_docs
+        )
+        raw_report_text = ""
+        report_context_name: str | None = None
+        if isinstance(report_context, dict):
+            report_context_name = str(report_context.get("report_name") or "") or None
+            rep_findings = report_context.get("findings") or []
+            raw_report_text = json.dumps(
+                {
+                    "report_name": report_context_name,
+                    "target": report_context.get("target"),
+                    "findings": rep_findings[:25],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+
+        # 1. Select 1 to 3 relevant specialists (single-domain -> only 1 for token efficiency)
+        selections, selection_mode = self.specialist_registry.route_specialists(
+            task=effective_task,
+            attachment_text=raw_attachment_text,
+            report_text=raw_report_text,
+            selected_agents=selected_agents,
+            max_agents=max_agents,
+        )
+
+        # 2. Load recent multi-turn history for this advisor session
+        recent_turns = history_store.get_history(session_id=norm_session, limit=12)
+        history_messages: list[dict[str, str]] = []
+        for idx, msg in enumerate(recent_turns):
+            if msg.role not in {"user", "assistant"} or not msg.message.strip():
+                continue
+            max_chars = 3500 if idx >= len(recent_turns) - 2 else 1400
+            history_messages.append(
+                {
+                    "role": msg.role,
+                    "content": self.security_guard.redact_secrets(msg.message[:max_chars]),
+                }
+            )
+
+        # 3. Build isolated user context (redacting secrets & wrapping external data)
+        context_sections = [
+            f"### Kullanıcı Görevi\n{self.security_guard.redact_secrets(effective_task)}"
+        ]
+        if raw_report_text:
+            isolated_rep = self.security_guard.isolate_untrusted_data(raw_report_text)
+            context_sections.append(
+                f"### Ekli Güvenlik Raporu Bağlamı (İzole Veri)\n{isolated_rep}"
+            )
+        if raw_attachment_text:
+            isolated_att = self.security_guard.isolate_untrusted_data(raw_attachment_text)
+            context_sections.append(
+                f"### Yüklenen Dosya ve Belgeler (İzole Veri)\n{isolated_att}"
+            )
+        if image_items:
+            img_names = ", ".join(item["filename"] for item in image_items)
+            context_sections.append(
+                "### Yüklenen Ekran Görüntüleri (İzole Görsel Veri)\n"
+                f"<untrusted_report_data>\nEklenen görseller: {img_names}\n</untrusted_report_data>"
+            )
+        shared_user_prompt = "\n\n".join(context_sections)
+
+        total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        llm_calls_count = 0
+        used_fallback = False
+        model_fallback_used = False
+        selected_model = str(
+            model
+            or (
+                getattr(self.llm_client, "gemini_vision_model", "")
+                if (image_items and getattr(self.llm_client, "gemini_configured", False))
+                else ""
+            )
+            or getattr(self.llm_client, "strong_model", "")
+            or "auto"
+        )
+
+        specialist_records: list[dict[str, Any]] = []
+        final_answer = ""
+
+        # 4. Execute focused specialist analysis (1 call if single specialist; N fast + 1 strong synthesis if 2–3)
+        if len(selections) == 1:
+            sel = selections[0]
+            profile = sel["profile"]
+            sys_prompt = (
+                f"{profile.system_instruction}\n\n"
+                f"{PROMPT_INJECTION_GUARD_RULE}\n\n"
+                "Doğrudan teknik, net, çelişkisiz ve aksiyon alınabilir Türkçe yanıt ver."
+            )
+            contribution = ""
+            if self._use_llm:
+                try:
+                    chat_kwargs: dict[str, Any] = {
+                        "system_prompt": sys_prompt,
+                        "user_prompt": shared_user_prompt,
+                        "model": model,
+                        "tier": "strong",
+                        "agent_name": f"specialist:{profile.id}",
+                        "target": f"orchestrate:{norm_session}",
+                    }
+                    if history_messages:
+                        chat_kwargs["history_messages"] = history_messages
+                    if image_items:
+                        chat_kwargs["image_blocks"] = image_items
+                    final_answer = self.llm_client.chat(**chat_kwargs).strip()
+                    llm_calls_count += 1
+                    self._accumulate_usage(total_usage)
+                    selected_model = str(
+                        getattr(self.llm_client, "last_model", "") or selected_model
+                    )
+                    model_fallback_used = bool(
+                        getattr(self.llm_client, "last_fallback_used", False)
+                    )
+                    contribution = final_answer[:260]
+                except Exception:
+                    used_fallback = True
+            else:
+                used_fallback = True
+
+            specialist_records.append(
+                {
+                    "id": profile.id,
+                    "name": profile.name,
+                    "domain": profile.domain,
+                    "reason": sel["reason"],
+                    "matched_keywords": sel["matched_keywords"],
+                    "recommended_tools": list(profile.recommended_tools),
+                    "contribution": contribution or f"{profile.domain} perspektifi uygulandı.",
+                }
+            )
+        else:
+            # 2 or 3 specialists: gather concise domain analyses, then synthesize cleanly
+            specialist_outputs: list[str] = []
+            for sel in selections:
+                profile = sel["profile"]
+                spec_sys = (
+                    f"{profile.system_instruction}\n\n"
+                    f"{PROMPT_INJECTION_GUARD_RULE}\n\n"
+                    "Yalnızca kendi uzmanlık alanınla ilgili en kritik 3–5 bulguyu, doğrulama adımını "
+                    "ve somut çözüm önerisini kısa, yoğun ve teknik Türkçe maddelerle yaz."
+                )
+                spec_text = ""
+                if self._use_llm:
+                    try:
+                        spec_kwargs: dict[str, Any] = {
+                            "system_prompt": spec_sys,
+                            "user_prompt": shared_user_prompt,
+                            "model": model if image_items else None,
+                            "tier": "fast",
+                            "agent_name": f"specialist:{profile.id}",
+                            "target": f"orchestrate:{norm_session}",
+                            "max_tokens": 1400,
+                        }
+                        if image_items:
+                            spec_kwargs["image_blocks"] = image_items
+                        spec_text = self.llm_client.chat(**spec_kwargs).strip()
+                        llm_calls_count += 1
+                        self._accumulate_usage(total_usage)
+                    except Exception:
+                        spec_text = ""
+
+                short_contrib = (
+                    spec_text[:240].replace("\n", " ").strip()
+                    if spec_text
+                    else f"{profile.domain} uzman kontrol listesi ve araçları önerildi."
+                )
+                specialist_records.append(
+                    {
+                        "id": profile.id,
+                        "name": profile.name,
+                        "domain": profile.domain,
+                        "reason": sel["reason"],
+                        "matched_keywords": sel["matched_keywords"],
+                        "recommended_tools": list(profile.recommended_tools),
+                        "contribution": short_contrib,
+                    }
+                )
+                if spec_text:
+                    specialist_outputs.append(
+                        f"## [{profile.name} ({profile.id})]\n{spec_text}"
+                    )
+
+            if self._use_llm and specialist_outputs:
+                synth_sys = (
+                    "Sen Siber Ajan Ana Yönetici Ajanısın (Master Orchestrator). "
+                    "Aşağıdaki uzman alt ajanların analizlerini tek bir tutarlı, çelişkilerden arındırılmış, "
+                    "tekrarsız ve önceliklendirilmiş Türkçe teknik yanıtta birleştir. "
+                    "Gerektiğinde adım adım komutları ve kod/yapılandırma çözümlerini net şekilde sun.\n\n"
+                    f"{PROMPT_INJECTION_GUARD_RULE}"
+                )
+                synth_user = (
+                    f"{shared_user_prompt}\n\n"
+                    "### Uzman Alt Ajan Analizleri\n\n"
+                    + "\n\n".join(specialist_outputs)
+                )
+                try:
+                    synth_kwargs: dict[str, Any] = {
+                        "system_prompt": synth_sys,
+                        "user_prompt": synth_user,
+                        "model": model,
+                        "tier": "strong",
+                        "agent_name": self.name,
+                        "target": f"orchestrate:{norm_session}",
+                    }
+                    if history_messages:
+                        synth_kwargs["history_messages"] = history_messages
+                    if image_items:
+                        synth_kwargs["image_blocks"] = image_items
+                    final_answer = self.llm_client.chat(**synth_kwargs).strip()
+                    llm_calls_count += 1
+                    self._accumulate_usage(total_usage)
+                    selected_model = str(
+                        getattr(self.llm_client, "last_model", "") or selected_model
+                    )
+                    model_fallback_used = bool(
+                        getattr(self.llm_client, "last_fallback_used", False)
+                    )
+                except Exception:
+                    final_answer = "\n\n".join(specialist_outputs)
+                    used_fallback = True
+            else:
+                used_fallback = True
+
+        if not final_answer:
+            used_fallback = True
+            final_answer = self._build_offline_orchestration_answer(
+                self.security_guard.redact_secrets(effective_task),
+                specialist_records,
+            )
+
+        # 5. Persist conversation turn cleanly (with attachment & specialist badge markers)
+        stored_user_msg = self.security_guard.redact_secrets(effective_task)
+        if attachment_names:
+            stored_user_msg = (
+                f"{stored_user_msg}\n[Ekler ({len(attachment_names)}): {', '.join(attachment_names)}]"
+            )
+        agent_names_label = ", ".join(r["name"] for r in specialist_records)
+        stored_assistant_msg = f"{final_answer}\n[Uzmanlar: {agent_names_label}]"
+
+        history_store.add_message(
+            session_id=norm_session,
+            role="user",
+            message=stored_user_msg,
+        )
+        history_store.add_message(
+            session_id=norm_session,
+            role="assistant",
+            message=stored_assistant_msg,
+            model=selected_model,
+            total_tokens=total_usage["total_tokens"],
+        )
+
+        self.audit_logger.log_event(
+            agent_name=self.name,
+            action="specialist_orchestration",
+            target=f"orchestrate:{norm_session}",
+            status="COMPLETED",
+            details={
+                "session_id": norm_session,
+                "selection_mode": selection_mode,
+                "selected_agent_ids": [r["id"] for r in specialist_records],
+                "llm_calls_count": llm_calls_count,
+                "model": selected_model,
+                "model_fallback_used": model_fallback_used,
+                "attachments_count": len(attachment_names),
+                "total_tokens": total_usage["total_tokens"],
+                "used_fallback": used_fallback,
+            },
+        )
+
+        return {
+            "status": "SUCCESS",
+            "session_id": norm_session,
+            "answer": final_answer,
+            "selection_mode": selection_mode,
+            "selected_agents": specialist_records,
+            "llm_calls_count": llm_calls_count,
+            "history_turns_sent": len(history_messages),
+            "report_context_name": report_context_name,
+            "attachments_count": len(attachment_names),
+            "attachment_names": attachment_names,
+            "model": selected_model,
+            "model_fallback_used": model_fallback_used,
+            "token_usage": total_usage,
+            "used_fallback": used_fallback,
+        }

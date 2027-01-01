@@ -112,6 +112,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
     # Viewer: read-only access to reports, diff, memory, audit, jobs, schedules, policy, suppressions, analytics, progress status
     viewer_allowed = norm_method == "GET" and (
         norm_path == "/api/status"
+        or norm_path == "/api/agents"
         or norm_path == "/api/reports"
         or norm_path.startswith("/api/reports/")
         or norm_path == "/api/memory"
@@ -146,6 +147,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
                 "/api/reports/import",
                 "/api/reports/import/start",
                 "/api/attachments/parse",
+                "/api/agents/orchestrate",
                 "/api/chat",
                 "/api/chat/free",
             }

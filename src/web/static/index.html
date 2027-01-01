@@ -905,6 +905,70 @@
       font-size: 1.04em;
     }
 
+    .orchestrator-bar {
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(129, 140, 248, 0.35);
+      border-radius: 10px;
+    }
+
+    .orchestrator-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .specialist-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .specialist-chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+      user-select: none;
+    }
+
+    .specialist-chip:hover {
+      border-color: rgba(129, 140, 248, 0.65);
+      color: #e0e7ff;
+    }
+
+    .specialist-chip.selected {
+      background: rgba(99, 102, 241, 0.25);
+      border-color: #818cf8;
+      color: #e0e7ff;
+      font-weight: 600;
+    }
+
+    .specialist-badges-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .specialist-badge {
+      display: inline-block;
+      font-size: 0.74rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.18);
+      border: 1px solid rgba(129, 140, 248, 0.45);
+      color: #c7d2fe;
+    }
+
     .diff-card .num {
       font-size: 1.5rem;
       font-weight: 700;
@@ -1231,6 +1295,20 @@
           <button class="btn-secondary" id="refresh-chat-btn" type="button">Geçmişi Yenile</button>
         </div>
       </div>
+
+      <div class="orchestrator-bar" id="chat-orchestrator-bar">
+        <div class="orchestrator-top">
+          <label class="checkbox-row" style="margin:0;">
+            <input type="checkbox" id="chat-orchestrator-toggle" checked />
+            <span><strong>Otomatik Çoklu Ajan (Orkestratör)</strong> — Ana Yönetici en fazla 3 ilgili uzmanı seçip yanıtı birleştirir</span>
+          </label>
+          <span id="chat-orchestrator-mode-pill" class="pill pill-info">Otomatik Seçim</span>
+        </div>
+        <div id="chat-specialist-chips" class="specialist-chips" aria-label="İsteğe bağlı uzman ajan seçimi">
+          <span class="muted">Uzman ajan profilleri yükleniyor...</span>
+        </div>
+      </div>
+
       <div id="chat-thread" class="chat-thread">
         <p class="muted">Soru sorarak veya pasif araç/log çıktısı yapıştırarak çok turlu teknik analiz alabilirsiniz.</p>
       </div>
@@ -1658,6 +1736,7 @@
       if (tabId === "chat") {
         loadChatHistory();
         loadChatReportOptions();
+        loadSpecialistAgents();
       }
       if (tabId === "free-chat") {
         loadFreeChatModels();
@@ -2203,11 +2282,18 @@
         }
         thread.innerHTML = data.messages
           .map((msg) => {
-            const { bodyText, attachBadge } = splitAttachmentNote(msg.message);
+            const { bodyText: withoutAttach, attachBadge } = splitAttachmentNote(msg.message);
+            const { bodyText, specialistList } = splitSpecialistNote(withoutAttach);
             const isUser = msg.role === "user";
             const modelBadge =
               !isUser && msg.model
                 ? `<span class="free-model-badge">${escapeHtml(msg.model)}</span>`
+                : "";
+            const specBadgesHtml =
+              !isUser && specialistList.length > 0
+                ? `<div class="specialist-badges-row">${specialistList
+                    .map((s) => `<span class="specialist-badge">${escapeHtml(s)}</span>`)
+                    .join("")}</div>`
                 : "";
             return `
           <div class="chat-bubble ${escapeHtml(msg.role)}">
@@ -2219,6 +2305,7 @@
               <span class="muted">${escapeHtml(msg.created_at)}</span>
             </div>
             <div class="free-chat-body">${renderFreeChatMarkdown(bodyText)}</div>
+            ${specBadgesHtml}
             ${attachBadge ? `<div class="attach-msg-badge">${escapeHtml(attachBadge)}</div>` : ""}
             ${msg.tool_output ? `<div class="muted" style="margin-top:6px;">[Ekli Çıktı: ${msg.tool_output.length} karakter]</div>` : ""}
           </div>`;
@@ -2574,23 +2661,47 @@
       const reportName = (document.getElementById("chat-report-select").value || "").trim() || null;
       const includeLatest = document.getElementById("chat-include-latest-report").checked;
 
+      const useOrchestrator = Boolean(
+        document.getElementById("chat-orchestrator-toggle") &&
+          document.getElementById("chat-orchestrator-toggle").checked
+      );
+
       btn.disabled = true;
-      btn.textContent = "Analiz ediliyor...";
+      btn.textContent = useOrchestrator ? "Uzman Ajanlar Çalışıyor..." : "Analiz ediliyor...";
       alertBox.className = "alert";
 
       try {
-        const res = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            question,
-            tool_output: toolOutput,
-            session_id: sessionId,
-            report_name: reportName,
-            include_latest_report: includeLatest,
-            attachments: advisorAttachManager.getItems(),
-          }),
-        });
+        let res;
+        if (useOrchestrator) {
+          const combinedTask = toolOutput
+            ? `${question}\n\nEklenen Araç/Log Çıktısı:\n${toolOutput}`
+            : question;
+          res = await fetch("/api/agents/orchestrate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              task: combinedTask,
+              session_id: sessionId,
+              selected_agents: Array.from(selectedSpecialistIds),
+              report_name: reportName,
+              include_latest_report: includeLatest,
+              attachments: advisorAttachManager.getItems(),
+            }),
+          });
+        } else {
+          res = await fetch("/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              question,
+              tool_output: toolOutput,
+              session_id: sessionId,
+              report_name: reportName,
+              include_latest_report: includeLatest,
+              attachments: advisorAttachManager.getItems(),
+            }),
+          });
+        }
         const data = await res.json();
         if (!res.ok) {
           alertBox.className = "alert show error";
@@ -2604,8 +2715,14 @@
           const attInfo = data.attachments_count ? `, Ekler: ${data.attachments_count}` : "";
           const fbInfo = data.model_fallback_used ? " [Yedek Model]" : "";
           alertBox.className = "alert show success";
-          alertBox.textContent =
-            `Yanıt üretildi (Model: ${data.model || data.model_tier}${fbInfo}, RAG: ${data.rag_hits}${histInfo}${attInfo}${ctxInfo}).`;
+          if (useOrchestrator && Array.isArray(data.selected_agents)) {
+            const agentLabels = data.selected_agents.map((a) => a.name).join(" + ");
+            alertBox.textContent =
+              `Çoklu Ajan yanıtı üretildi (${agentLabels} · Model: ${data.model || "auto"}${fbInfo}${histInfo}${attInfo}${ctxInfo}).`;
+          } else {
+            alertBox.textContent =
+              `Yanıt üretildi (Model: ${data.model || data.model_tier}${fbInfo}, RAG: ${data.rag_hits}${histInfo}${attInfo}${ctxInfo}).`;
+          }
           loadChatHistory();
           loadStatus();
         }
@@ -2956,6 +3073,98 @@
       loadChatHistory();
       loadChatReportOptions();
     });
+
+    // --- Multi-Specialist Orchestrator Controls (Uzman Sohbet) ---
+    let specialistProfilesLoaded = false;
+    const selectedSpecialistIds = new Set();
+
+    function splitSpecialistNote(rawMessage) {
+      const text = String(rawMessage || "");
+      const m = text.match(/\n\[Uzmanlar: ([^\n]+)\]$/);
+      if (!m) {
+        return { bodyText: text, specialistList: [] };
+      }
+      const list = m[1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return {
+        bodyText: text.slice(0, m.index),
+        specialistList: list,
+      };
+    }
+
+    function updateOrchestratorModePill() {
+      const toggle = document.getElementById("chat-orchestrator-toggle");
+      const pill = document.getElementById("chat-orchestrator-mode-pill");
+      const chipsWrap = document.getElementById("chat-specialist-chips");
+      if (!pill || !toggle) return;
+      if (!toggle.checked) {
+        pill.className = "pill pill-warn";
+        pill.textContent = "Tekli Danışman Modu";
+        if (chipsWrap) chipsWrap.style.opacity = "0.45";
+        return;
+      }
+      if (chipsWrap) chipsWrap.style.opacity = "1";
+      if (selectedSpecialistIds.size === 0) {
+        pill.className = "pill pill-info";
+        pill.textContent = "Otomatik Seçim (Maks. 3)";
+      } else {
+        pill.className = "pill pill-ok";
+        pill.textContent = `Manuel Seçim (${selectedSpecialistIds.size}/3)`;
+      }
+    }
+
+    async function loadSpecialistAgents() {
+      const chipsEl = document.getElementById("chat-specialist-chips");
+      if (!chipsEl || specialistProfilesLoaded) return;
+      try {
+        const res = await fetch("/api/agents");
+        const data = await res.json();
+        const agents = Array.isArray(data.agents) ? data.agents : [];
+        if (agents.length === 0) {
+          chipsEl.innerHTML = '<span class="muted">Kayıtlı uzman ajan bulunamadı.</span>';
+          return;
+        }
+        chipsEl.innerHTML = agents
+          .map(
+            (ag) =>
+              `<button type="button" class="specialist-chip" data-agent-id="${escapeHtml(ag.id)}" title="${escapeHtml(ag.domain + " — " + ag.description)}">${escapeHtml(ag.name)}</button>`
+          )
+          .join("");
+        chipsEl.querySelectorAll(".specialist-chip").forEach((chip) => {
+          chip.addEventListener("click", () => {
+            const aid = chip.getAttribute("data-agent-id");
+            if (!aid) return;
+            if (selectedSpecialistIds.has(aid)) {
+              selectedSpecialistIds.delete(aid);
+              chip.classList.remove("selected");
+            } else {
+              if (selectedSpecialistIds.size >= 3) {
+                const alertBox = document.getElementById("chat-alert");
+                if (alertBox) {
+                  alertBox.className = "alert show error";
+                  alertBox.textContent = "Token tasarrufu için en fazla 3 uzman ajan seçilebilir.";
+                }
+                return;
+              }
+              selectedSpecialistIds.add(aid);
+              chip.classList.add("selected");
+            }
+            updateOrchestratorModePill();
+          });
+        });
+        specialistProfilesLoaded = true;
+        updateOrchestratorModePill();
+      } catch (_err) {
+        chipsEl.innerHTML = '<span class="muted">Uzman ajan listesi alınamadı.</span>';
+      }
+    }
+
+    const orchToggleEl = document.getElementById("chat-orchestrator-toggle");
+    if (orchToggleEl) {
+      orchToggleEl.addEventListener("change", updateOrchestratorModePill);
+    }
 
     // --- Shared Multimodal Attachment Manager (Uzman Sohbet & Serbest Sohbet) ---
     function splitAttachmentNote(rawMessage) {

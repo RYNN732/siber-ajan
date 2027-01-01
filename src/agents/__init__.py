@@ -8,6 +8,12 @@ from src.agents.forensics_agent import DigitalForensicsAgent
 from src.agents.orchestrator import OrchestratorAgent
 from src.agents.os_agent import OSSecurityAgent
 from src.agents.reporting_agent import ReportingAgent
+from src.agents.specialist_agents import (
+    MAX_ORCHESTRATED_SPECIALISTS,
+    SPECIALIST_PROFILES,
+    SpecialistAgentRegistry,
+    SpecialistProfile,
+)
 from src.agents.verification_agent import VerificationAgent
 
 __all__ = [
@@ -15,10 +21,14 @@ __all__ = [
     "BaseAgent",
     "DefensiveAnalysisAgent",
     "DigitalForensicsAgent",
+    "MAX_ORCHESTRATED_SPECIALISTS",
     "OSSecurityAgent",
     "OrchestratorAgent",
     "ReportingAgent",
+    "SPECIALIST_PROFILES",
     "SecurityAdvisorAgent",
     "SourceCodeAnalysisAgent",
+    "SpecialistAgentRegistry",
+    "SpecialistProfile",
     "VerificationAgent",
 ]

@@ -1221,7 +1221,15 @@ def create_app(
 
         safe_title = guard.redact_secrets(request.title.strip()) or "Pentest Değerlendirme Raporu"
         safe_content = guard.redact_secrets(request.content.strip())
-        safe_target = guard.redact_secrets((request.target or "").strip()) or "Belirtilmedi"
+        raw_target = guard.redact_secrets((request.target or "").strip())
+        if (
+            not raw_target
+            or raw_target.lower() == "default"
+            or re.fullmatch(r"chat-[a-zA-Z0-9_-]+", raw_target, flags=re.IGNORECASE)
+        ):
+            safe_target = "Belirtilmedi"
+        else:
+            safe_target = raw_target
         safe_specialists = [
             guard.redact_secrets(str(s).strip())
             for s in request.specialists

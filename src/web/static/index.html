@@ -2457,11 +2457,14 @@
             let exportActionsHtml = "";
             if (!isUser && bodyText.trim()) {
               const exportIdx = advisorExportItems.length;
+              const resolvedTarget = getSessionTarget(sessionId);
               advisorExportItems.push({
-                title: `Uzman Güvenlik Analiz Raporu (${sessionId})`,
+                title: resolvedTarget
+                  ? `Pentest Değerlendirme Raporu — ${resolvedTarget}`
+                  : "Uzman Güvenlik Analiz Raporu",
                 content: bodyText,
                 specialists: specialistList,
-                target: sessionId,
+                target: resolvedTarget || "",
               });
               exportActionsHtml = `
                 <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
@@ -4221,6 +4224,36 @@
 
     // --- Kali Lab -> Uzman Sohbet Transfer & One-Click Pentest Report Export ---
     const KALI_TRANSFER_STORAGE_KEY = "siber_ajan_kali_transfer";
+    const CHAT_TARGETS_STORAGE_KEY = "siber_ajan_chat_targets";
+
+    function _readSessionTargetMap() {
+      try {
+        const raw = sessionStorage.getItem(CHAT_TARGETS_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function setSessionTarget(sessionId, targetValue) {
+      const sid = String(sessionId || "").trim();
+      const tgt = String(targetValue || "").trim();
+      if (!sid || !tgt || /^chat-/i.test(tgt)) return;
+      const map = _readSessionTargetMap();
+      map[sid] = tgt;
+      try {
+        sessionStorage.setItem(CHAT_TARGETS_STORAGE_KEY, JSON.stringify(map));
+      } catch (_) {}
+    }
+
+    function getSessionTarget(sessionId) {
+      const sid = String(sessionId || "").trim();
+      if (!sid) return "";
+      const map = _readSessionTargetMap();
+      const val = String(map[sid] || "").trim();
+      return val && !/^chat-/i.test(val) ? val : "";
+    }
 
     async function exportAdvisorReport(item, format) {
       const alertBox = document.getElementById("chat-alert");
@@ -4310,6 +4343,9 @@
 
       const targetLine = parsed.target ? `Hedef: ${parsed.target}\n` : "";
       const cmdLine = parsed.command ? `Komut: ${parsed.command}\n` : "";
+      if (parsed.target) {
+        setSessionTarget(getActiveChatSessionId(), parsed.target);
+      }
       if (qEl) {
         qEl.value =
           "Aşağıdaki Kali Lab tarama çıktısını analiz et; gerçek bulguları, olası false positive'leri ve öncelikli doğrulama/kapatma adımlarını çıkar:\n\n" +

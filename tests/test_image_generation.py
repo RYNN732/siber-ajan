@@ -31,6 +31,7 @@ class TestFreeChatImageGeneration:
         monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "")
         monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
         monkeypatch.setenv("HF_API_KEY", "")
+        monkeypatch.setenv("GROQ_API_KEY", "")
         fake_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake_flux_image_bytes"
         captured: dict[str, Any] = {}
 
@@ -86,6 +87,7 @@ class TestFreeChatImageGeneration:
         monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "")
         monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
         monkeypatch.setenv("HF_API_KEY", "")
+        monkeypatch.setenv("GROQ_API_KEY", "")
         app = create_app(
             reports_dir=tmp_path / "reports",
             audit_db=tmp_path / "logs" / "audit.db",
@@ -125,6 +127,8 @@ class TestFreeChatImageGeneration:
         for marker in (
             'id="generateImageBtn"',
             'id="imageAspectRatio"',
+            'id="enhanceImagePrompt"',
+            "Prompt İyileştir",
             "Görsel Üret",
             "/api/chat/image",
             "16:9",
@@ -139,6 +143,7 @@ class TestFreeChatImageGeneration:
         monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "")
         monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "")
         monkeypatch.setenv("HF_API_KEY", "hf_dummy_test_token_12345")
+        monkeypatch.setenv("GROQ_API_KEY", "")
         fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIFfake_hf_flux_schnell_bytes"
         captured_post: dict[str, Any] = {}
 
@@ -225,6 +230,7 @@ class TestFreeChatImageGeneration:
         monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "cf_acc_1234567890abcdef")
         monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf_token_dummy_secret_98765")
         monkeypatch.setenv("HF_API_KEY", "")
+        monkeypatch.setenv("GROQ_API_KEY", "")
 
         fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIFcloudflare_flux_bytes"
         fake_b64 = base64.b64encode(fake_jpeg).decode("ascii")
@@ -268,7 +274,9 @@ class TestFreeChatImageGeneration:
             == "https://api.cloudflare.com/client/v4/accounts/cf_acc_1234567890abcdef/ai/run/@cf/black-forest-labs/flux-1-schnell"
         )
         assert captured_post["headers"]["Authorization"] == "Bearer cf_token_dummy_secret_98765"
-        assert captured_post["json"] == {"prompt": "cinematic cyberpunk alley in Istanbul", "steps": 6}
+        assert captured_post["json"] == {"prompt": "cinematic cyberpunk alley in Istanbul", "steps": 8}
+        assert body["used_prompt"] == "cinematic cyberpunk alley in Istanbul"
+        assert body["prompt_enhanced"] is False
 
         # 2. Cloudflare raw binary image response also supported
         fake_png = b"\x89PNG\r\n\x1a\ncloudflare_binary_png"
@@ -316,3 +324,84 @@ class TestFreeChatImageGeneration:
         fb_body = fb_res.json()
         assert fb_body["provider"] == "pollinations"
         assert fb_body["provider_error"] == "Cloudflare HTTP 403: Authentication error"
+
+    def test_groq_prompt_enhancement_and_graceful_fallback_to_original_prompt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "cf_acc_enh_1234567890")
+        monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf_tok_enh_secret_12345")
+        monkeypatch.setenv("GROQ_API_KEY", "gsk_enhancer_dummy_key")
+        monkeypatch.setenv("HF_API_KEY", "")
+
+        fake_b64 = base64.b64encode(b"\xff\xd8\xff\xe0\x00\x10JFIFcf_enhanced").decode("ascii")
+        cf_received_prompts: list[dict[str, Any]] = []
+
+        def _fake_post(url: str, **kwargs: Any) -> Any:
+            if "api.groq.com" in url:
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "A single sleek matte-black mechanical keyboard centered on a minimalist dark desk, soft rim lighting, crisp macro focus, no text."
+                                }
+                            }
+                        ]
+                    },
+                )
+            cf_received_prompts.append(kwargs.get("json", {}))
+            payload = json.dumps({"result": {"image": fake_b64}, "success": True}).encode("utf-8")
+            return SimpleNamespace(
+                status_code=200,
+                content=payload,
+                headers={"content-type": "application/json"},
+            )
+
+        monkeypatch.setattr(httpx, "post", _fake_post)
+
+        app = create_app(
+            reports_dir=tmp_path / "reports",
+            audit_db=tmp_path / "logs" / "audit.db",
+            memory_db=tmp_path / "logs" / "memory.db",
+            chat_db=tmp_path / "logs" / "chat_history.db",
+            rate_limit_enabled=False,
+        )
+        client = TestClient(app)
+
+        # 1. enhance_prompt=True translates Turkish prompt via Groq and passes enhanced prompt with steps=8
+        r1 = client.post(
+            "/api/chat/image",
+            json={"prompt": "karanlık masada tek mekanik klavye", "aspect_ratio": "1:1", "enhance_prompt": True},
+        )
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["provider"] == "cloudflare"
+        assert b1["prompt"] == "karanlık masada tek mekanik klavye"
+        assert b1["prompt_enhanced"] is True
+        assert "matte-black mechanical keyboard" in b1["used_prompt"]
+        assert cf_received_prompts[-1] == {"prompt": b1["used_prompt"], "steps": 8}
+
+        # 2. If Groq fails -> gracefully falls back to original prompt without breaking image generation
+        def _fake_post_groq_fail(url: str, **kwargs: Any) -> Any:
+            if "api.groq.com" in url:
+                raise httpx.ReadTimeout("groq enhancer timeout")
+            cf_received_prompts.append(kwargs.get("json", {}))
+            payload = json.dumps({"result": {"image": fake_b64}, "success": True}).encode("utf-8")
+            return SimpleNamespace(
+                status_code=200,
+                content=payload,
+                headers={"content-type": "application/json"},
+            )
+
+        monkeypatch.setattr(httpx, "post", _fake_post_groq_fail)
+        r2 = client.post(
+            "/api/chat/image",
+            json={"prompt": "gün batımında yalnız deniz feneri", "aspect_ratio": "16:9", "enhance_prompt": True},
+        )
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["provider"] == "cloudflare"
+        assert b2["prompt_enhanced"] is False
+        assert b2["used_prompt"] == "gün batımında yalnız deniz feneri"
+        assert cf_received_prompts[-1] == {"prompt": "gün batımında yalnız deniz feneri", "steps": 8}

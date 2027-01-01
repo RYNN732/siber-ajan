@@ -1523,6 +1523,14 @@
             <option value="16:9">16:9</option>
             <option value="9:16">9:16</option>
           </select>
+          <label
+            for="enhanceImagePrompt"
+            style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:0.82rem; color:var(--muted); cursor:pointer; user-select:none;"
+            title="Görsel üretmeden önce promptu Groq ile net İngilizce FLUX komutuna iyileştir"
+          >
+            <input type="checkbox" id="enhanceImagePrompt" checked style="width:auto; margin:0;" />
+            Prompt İyileştir
+          </label>
           <button
             type="button"
             class="btn-secondary"
@@ -4259,6 +4267,7 @@
     async function generateFreeChatImage() {
       const inputEl = document.getElementById("free-chat-input");
       const ratioEl = document.getElementById("imageAspectRatio");
+      const enhanceEl = document.getElementById("enhanceImagePrompt");
       const genBtn = document.getElementById("generateImageBtn");
       const sendBtn = document.getElementById("free-chat-submit-btn");
       const cancelBtn = document.getElementById("cancelFreeChatBtn");
@@ -4267,6 +4276,7 @@
 
       const prompt = (inputEl ? inputEl.value : "").trim();
       const aspectRatio = (ratioEl ? ratioEl.value : "1:1") || "1:1";
+      const enhancePrompt = enhanceEl ? Boolean(enhanceEl.checked) : true;
       if (!prompt) {
         if (alertBox) {
           alertBox.className = "alert show error";
@@ -4310,6 +4320,7 @@
             prompt,
             aspect_ratio: aspectRatio,
             model: "flux",
+            enhance_prompt: enhancePrompt,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -4342,6 +4353,10 @@
               : "jpg";
           const downloadName = `siber_ajan_${(data.model || "flux").replace(/[^a-z0-9_-]/gi, "")}_${Date.now()}.${ext}`;
           const providerTag = data.provider ? ` · ${data.provider}` : "";
+          const enhancedPromptHtml =
+            data.prompt_enhanced && data.used_prompt
+              ? `<div class="muted" style="margin-top:6px; font-size:0.76rem;"><strong>İyileştirilmiş Prompt:</strong> ${escapeHtml(data.used_prompt)}</div>`
+              : "";
           const fallbackErr = data.provider_error || data.hf_error || "";
           const fallbackWarnHtml = fallbackErr
             ? `<div style="margin-top:8px; padding:6px 10px; border-radius:6px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.4); color:#fcd34d; font-size:0.78rem;">⚠ ${escapeHtml(fallbackErr)} → Pollinations yedeği kullanıldı.</div>`
@@ -4355,9 +4370,10 @@
             <div style="margin-top:6px;">
               <img
                 src="${data.image_data_url}"
-                alt="${escapeHtml(data.prompt || prompt)}"
+                alt="${escapeHtml(data.used_prompt || data.prompt || prompt)}"
                 style="max-width:100%; max-height:520px; border-radius:8px; border:1px solid var(--border); display:block;"
               />
+              ${enhancedPromptHtml}
               ${fallbackWarnHtml}
               <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
                 <a

@@ -108,6 +108,9 @@ CLOUDFLARE_AI_URL_TEMPLATE: str = (
     "https://api.cloudflare.com/client/v4/accounts/{account_id}"
     "/ai/run/@cf/black-forest-labs/flux-1-schnell"
 )
+CLOUDFLARE_FLUX_STEPS: int = 8
+GROQ_CHAT_COMPLETIONS_URL: str = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_PROMPT_ENHANCER_MODEL: str = "llama-3.1-8b-instant"
 HF_FLUX_IMAGE_URL: str = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
 HF_FLUX_MODEL_NAME: str = "FLUX.1-schnell"
 IMAGE_ASPECT_RATIO_MAP: dict[str, tuple[int, int]] = {
@@ -337,14 +340,18 @@ class FreeChatRequest(BaseModel):
 
 
 class FreeChatImageRequest(BaseModel):
-    """Request payload for free Flux image generation in Free Chat via Pollinations."""
+    """Request payload for free Flux image generation in Free Chat."""
 
     prompt: str = Field(default="", max_length=2000, description="Image generation prompt.")
     aspect_ratio: Literal["1:1", "16:9", "9:16"] = Field(
         default="1:1",
         description="Output aspect ratio (1:1, 16:9, or 9:16).",
     )
-    model: str = Field(default="flux", max_length=40, description="Pollinations model name.")
+    model: str = Field(default="flux", max_length=40, description="Fallback Pollinations model name.")
+    enhance_prompt: bool = Field(
+        default=True,
+        description="Translate/refine prompt into a crisp single-sentence English FLUX prompt via Groq.",
+    )
 
 
 class OrchestrateRequest(BaseModel):
@@ -2589,6 +2596,56 @@ def create_app(
 
         width, height = IMAGE_ASPECT_RATIO_MAP[request.aspect_ratio]
 
+        # Optional Groq fast prompt enhancement (Turkish/English -> clean single-sentence English FLUX prompt)
+        effective_prompt = clean_prompt
+        prompt_enhanced = False
+        groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        if request.enhance_prompt and groq_key:
+            enhancer_model = (
+                os.getenv("GROQ_PROMPT_ENHANCER_MODEL", GROQ_PROMPT_ENHANCER_MODEL).strip()
+                or GROQ_PROMPT_ENHANCER_MODEL
+            )
+            try:
+                enh_resp = httpx.post(
+                    GROQ_CHAT_COMPLETIONS_URL,
+                    headers={
+                        "Authorization": f"Bearer {groq_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": enhancer_model,
+                        "temperature": 0.4,
+                        "messages": [
+                            {
+                                "role": "system",
+                                "content": (
+                                    "You rewrite user image prompts (Turkish or English) into ONE concise, "
+                                    "high-quality English FLUX image generation sentence. Ensure a single clear "
+                                    "subject (no duplicated objects), clean composition, crisp lighting, sharp "
+                                    "details, and avoid tiny unreadable text or watermarks. Output ONLY the final "
+                                    "English prompt sentence with no quotes or preamble."
+                                ),
+                            },
+                            {"role": "user", "content": clean_prompt},
+                        ],
+                    },
+                    timeout=12.0,
+                )
+                if 200 <= int(getattr(enh_resp, "status_code", 0) or 0) < 300:
+                    enh_json = enh_resp.json()
+                    choices = enh_json.get("choices") if isinstance(enh_json, dict) else None
+                    if isinstance(choices, list) and choices:
+                        msg_obj = choices[0].get("message") if isinstance(choices[0], dict) else None
+                        candidate = str((msg_obj or {}).get("content") or "").strip().strip('"\' ')
+                        candidate = re.sub(r"\s+", " ", candidate)
+                        if candidate:
+                            effective_prompt = candidate[:600]
+                            prompt_enhanced = effective_prompt != clean_prompt
+            except Exception:
+                # Fallback silently to the original prompt if Groq enhancement fails
+                effective_prompt = clean_prompt
+                prompt_enhanced = False
+
         def _bytes_to_data_url(raw_data: bytes, raw_ct_header: str) -> tuple[str, str]:
             mime_val = raw_ct_header.split(";")[0].strip().lower()
             if not mime_val.startswith("image/"):
@@ -2619,7 +2676,7 @@ def create_app(
                         "Content-Type": "application/json",
                         "User-Agent": "SiberAjan-FreeChat/3.5",
                     },
-                    json={"prompt": clean_prompt, "steps": 6},
+                    json={"prompt": effective_prompt, "steps": CLOUDFLARE_FLUX_STEPS},
                     timeout=60.0,
                     follow_redirects=True,
                 )
@@ -2638,6 +2695,8 @@ def create_app(
                             status="COMPLETED",
                             details={
                                 "provider": "cloudflare",
+                                "steps": CLOUDFLARE_FLUX_STEPS,
+                                "prompt_enhanced": prompt_enhanced,
                                 "aspect_ratio": request.aspect_ratio,
                                 "width": width,
                                 "height": height,
@@ -2648,6 +2707,8 @@ def create_app(
                         return {
                             "image_data_url": data_url,
                             "prompt": clean_prompt,
+                            "used_prompt": effective_prompt,
+                            "prompt_enhanced": prompt_enhanced,
                             "width": width,
                             "height": height,
                             "aspect_ratio": request.aspect_ratio,
@@ -2701,6 +2762,8 @@ def create_app(
                             return {
                                 "image_data_url": data_url,
                                 "prompt": clean_prompt,
+                                "used_prompt": effective_prompt,
+                                "prompt_enhanced": prompt_enhanced,
                                 "width": width,
                                 "height": height,
                                 "aspect_ratio": request.aspect_ratio,
@@ -2778,7 +2841,7 @@ def create_app(
                         "User-Agent": "SiberAjan-FreeChat/3.5",
                     },
                     json={
-                        "inputs": clean_prompt,
+                        "inputs": effective_prompt,
                         "parameters": {"width": width, "height": height},
                     },
                     timeout=60.0,
@@ -2812,6 +2875,8 @@ def create_app(
                     return {
                         "image_data_url": data_url,
                         "prompt": clean_prompt,
+                        "used_prompt": effective_prompt,
+                        "prompt_enhanced": prompt_enhanced,
                         "width": width,
                         "height": height,
                         "aspect_ratio": request.aspect_ratio,
@@ -2874,9 +2939,9 @@ def create_app(
                     },
                 )
 
-        # 2. Fallback generator: Pollinations.ai
+        # 3. Fallback generator: Pollinations.ai
         seed = secrets.randbelow(2_147_483_647) + 1
-        encoded_prompt = quote(clean_prompt, safe="")
+        encoded_prompt = quote(effective_prompt, safe="")
         image_url = (
             f"{POLLINATIONS_IMAGE_BASE_URL}/{encoded_prompt}"
             f"?width={width}&height={height}&model={quote(clean_model, safe='')}"
@@ -2973,6 +3038,8 @@ def create_app(
         return {
             "image_data_url": data_url,
             "prompt": clean_prompt,
+            "used_prompt": effective_prompt,
+            "prompt_enhanced": prompt_enhanced,
             "width": width,
             "height": height,
             "aspect_ratio": request.aspect_ratio,

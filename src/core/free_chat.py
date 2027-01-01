@@ -6,6 +6,8 @@ remain completely isolated from the cybersecurity advisor's sessions.
 
 from __future__ import annotations
 
+import inspect
+import os
 from typing import Any
 
 from src.core.audit import AuditLogger
@@ -23,6 +25,17 @@ DEFAULT_FREE_CHAT_SYSTEM_PROMPT = (
 )
 
 
+def resolve_free_chat_default_model(llm_client: OmniRouteClient) -> str:
+    """Resolve default Free Chat model: FREE_CHAT_MODEL -> STRONG_MODEL -> DEFAULT_MODEL."""
+    env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
+    if env_free_model:
+        return env_free_model
+    strong = str(getattr(llm_client, "strong_model", "") or "").strip()
+    if strong:
+        return strong
+    return str(getattr(llm_client, "default_model", "") or "auto").strip() or "auto"
+
+
 def normalize_free_session_id(raw_session_id: str | None) -> str:
     """Ensure every Free Chat session identifier is namespaced with `free_`."""
     clean = str(raw_session_id or "").strip()
@@ -34,9 +47,11 @@ def normalize_free_session_id(raw_session_id: str | None) -> str:
 
 
 def list_available_models(llm_client: OmniRouteClient) -> dict[str, Any]:
-    """Fetch available models from OmniRoute `/v1/models`, with `.env` fallback."""
+    """Fetch available models from OmniRoute `/v1/models` with Bearer auth and `.env` fallback."""
+    free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
     env_candidates: list[str] = []
     for candidate in (
+        free_model,
         getattr(llm_client, "strong_model", None),
         getattr(llm_client, "fast_model", None),
         *(getattr(llm_client, "fallback_models", []) or []),
@@ -49,19 +64,32 @@ def list_available_models(llm_client: OmniRouteClient) -> dict[str, Any]:
         if fallback_default:
             env_candidates.append(fallback_default)
 
-    default_model = (
-        str(getattr(llm_client, "strong_model", "") or "").strip()
-        or str(getattr(llm_client, "default_model", "") or "").strip()
-        or (env_candidates[0] if env_candidates else "auto")
-    )
+    default_model = resolve_free_chat_default_model(llm_client)
 
     remote_models: list[str] = []
     source = "env_fallback"
     try:
         sdk_client = getattr(llm_client, "client", None)
         models_api = getattr(sdk_client, "models", None)
-        if models_api is not None and callable(getattr(models_api, "list", None)):
-            listing = models_api.list()
+        list_fn = getattr(models_api, "list", None)
+        if models_api is not None and callable(list_fn):
+            api_key = str(
+                getattr(llm_client, "api_key", "") or os.getenv("OMNIROUTE_API_KEY", "")
+            ).strip()
+            call_kwargs: dict[str, Any] = {}
+            if api_key:
+                try:
+                    sig = inspect.signature(list_fn)
+                    if "extra_headers" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    ):
+                        call_kwargs["extra_headers"] = {
+                            "Authorization": f"Bearer {api_key}"
+                        }
+                except (TypeError, ValueError):
+                    pass
+            listing = list_fn(**call_kwargs)
             items = getattr(listing, "data", None)
             if items is None and isinstance(listing, (list, tuple)):
                 items = listing
@@ -81,7 +109,8 @@ def list_available_models(llm_client: OmniRouteClient) -> dict[str, Any]:
         source = "env_fallback"
 
     combined: list[str] = []
-    for m in [*remote_models, *env_candidates]:
+    prioritized = [free_model, *remote_models, *env_candidates] if free_model else [*remote_models, *env_candidates]
+    for m in prioritized:
         if m and m not in combined:
             combined.append(m)
 
@@ -129,7 +158,9 @@ class FreeChatService:
         norm_session = normalize_free_session_id(session_id)
         custom_prompt = str(system_prompt or "").strip()
         active_system_prompt = custom_prompt or DEFAULT_FREE_CHAT_SYSTEM_PROMPT
-        chosen_model = str(model or "").strip() or None
+        explicit_model = str(model or "").strip()
+        env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
+        chosen_model = explicit_model or env_free_model or None
         limit = max(
             1,
             min(30, int(history_limit or self.default_history_limit)),

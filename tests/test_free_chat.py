@@ -44,6 +44,8 @@ class TestFreeChatEndpointAndService:
     ) -> None:
         # Narrow ALLOWED_TARGETS to confirm free chat does NOT invoke ScopeGuard
         monkeypatch.setenv("ALLOWED_TARGETS", "10.0.2.0/24")
+        # Clear FREE_CHAT_MODEL here so we verify fallback to STRONG_MODEL when unset
+        monkeypatch.setenv("FREE_CHAT_MODEL", "")
 
         reports_dir = tmp_path / "reports"
         reports_dir.mkdir(parents=True)
@@ -185,8 +187,9 @@ class TestFreeChatModelsEndpointAndUi:
     """Verify /api/chat/free/models (OmniRoute live + .env fallback), RBAC, and Dashboard UI."""
 
     def test_models_endpoint_fetches_omniroute_and_falls_back_to_env(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv("FREE_CHAT_MODEL", "")
         audit_db = tmp_path / "logs" / "audit.db"
 
         # 1. Remote OmniRoute /v1/models succeeds
@@ -255,6 +258,93 @@ class TestFreeChatModelsEndpointAndUi:
             "env/fb-b",
         ]
 
+    def test_free_chat_model_priority_bearer_header_and_custom_model_override(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        free_model_id = "openrouter/cognitivecomputations/dolphin-mistral-24b-venice-edition:free"
+        monkeypatch.setenv("FREE_CHAT_MODEL", free_model_id)
+
+        audit_db = tmp_path / "logs" / "audit.db"
+        captured_calls: list[dict] = []
+        captured_model_headers: list[dict] = []
+
+        def fake_create(**kwargs):
+            captured_calls.append(kwargs)
+            return _fake_completion("Dolphin yanıtı.")
+
+        def fake_models_list(*, extra_headers=None):
+            captured_model_headers.append(extra_headers or {})
+            return SimpleNamespace(
+                data=[SimpleNamespace(id="openrouter/qwen-2.5-coder")]
+            )
+
+        client_llm = OmniRouteClient(
+            api_key="test-bearer-token-value",
+            strong_model="env/strong-model",
+            fast_model="env/fast-model",
+            fallback_models=["env/backup-1"],
+            audit_logger=AuditLogger(db_path=audit_db),
+        )
+        client_llm.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)),
+            models=SimpleNamespace(list=fake_models_list),
+        )
+
+        app = create_app(
+            reports_dir=tmp_path / "reports",
+            audit_db=audit_db,
+            memory_db=tmp_path / "logs" / "memory.db",
+            chat_db=tmp_path / "logs" / "chat_history.db",
+            llm_client=client_llm,
+            rate_limit_enabled=False,
+        )
+        client = TestClient(app)
+
+        # 1. /api/chat/free/models places FREE_CHAT_MODEL first and sends Authorization: Bearer
+        m_res = client.get("/api/chat/free/models")
+        assert m_res.status_code == 200
+        m_body = m_res.json()
+        assert m_body["default_model"] == free_model_id
+        assert m_body["models"][0] == free_model_id
+        assert "openrouter/qwen-2.5-coder" in m_body["models"]
+        assert captured_model_headers == [
+            {"Authorization": "Bearer test-bearer-token-value"}
+        ]
+
+        # 2. When `model` is omitted, POST /api/chat/free uses FREE_CHAT_MODEL before STRONG_MODEL
+        r1 = client.post(
+            "/api/chat/free",
+            json={"message": "Merhaba!", "session_id": "free_prio"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["model"] == free_model_id
+        assert captured_calls[0]["model"] == free_model_id
+
+        # 3. Explicit custom model ID overrides FREE_CHAT_MODEL
+        custom_id = "openrouter/custom-org/custom-model:free"
+        r2 = client.post(
+            "/api/chat/free",
+            json={
+                "message": "Özel model testi",
+                "session_id": "free_prio",
+                "model": custom_id,
+            },
+        )
+        assert r2.status_code == 200
+        assert r2.json()["model"] == custom_id
+        assert captured_calls[1]["model"] == custom_id
+
+        # 4. When OmniRoute /v1/models is unreachable, fallback list also starts with FREE_CHAT_MODEL
+        client_llm.client.models = SimpleNamespace(
+            list=lambda **_kw: (_ for _ in ()).throw(ConnectionError("offline"))
+        )
+        fb_res = client.get("/api/chat/free/models")
+        assert fb_res.status_code == 200
+        fb_body = fb_res.json()
+        assert fb_body["source"] == "env_fallback"
+        assert fb_body["models"][0] == free_model_id
+        assert "env/strong-model" in fb_body["models"]
+
     def test_rbac_and_dashboard_contains_free_chat_tab(self, tmp_path: Path) -> None:
         assert normalize_free_session_id("") == "free_default"
         assert normalize_free_session_id("abc") == "free_abc"
@@ -308,6 +398,8 @@ class TestFreeChatModelsEndpointAndUi:
             "Serbest Sohbet",
             "panel-free-chat",
             "free-chat-model",
+            "free-chat-custom-model",
+            "Özel Model ID (İsteğe Bağlı)",
             "free-chat-system-prompt",
             "free-new-chat-btn",
             "siber_ajan_free_chat_session_id",

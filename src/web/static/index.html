@@ -1154,6 +1154,13 @@
           <select id="free-chat-model" style="min-width:220px;" title="Model Seçici">
             <option value="">Varsayılan Model (Yükleniyor...)</option>
           </select>
+          <input
+            type="text"
+            id="free-chat-custom-model"
+            style="min-width:240px; max-width:340px;"
+            placeholder="Özel Model ID (İsteğe Bağlı)"
+            title="Buraya bir model ID yazarsanız açılır liste yerine doğrudan bu model gönderilir"
+          />
           <button class="btn-secondary" id="free-refresh-models-btn" type="button" title="Model listesini yenile">Modelleri Yenile</button>
           <button class="btn-secondary" id="free-new-chat-btn" type="button" style="border-color:rgba(239,68,68,0.45); color:#fca5a5;">Yeni Sohbet</button>
         </div>
@@ -2919,7 +2926,10 @@
       const inputEl = document.getElementById("free-chat-input");
       const btn = document.getElementById("free-chat-submit-btn");
       const alertBox = document.getElementById("free-chat-alert");
-      const modelVal = (document.getElementById("free-chat-model").value || "").trim() || null;
+      const customModelInput = document.getElementById("free-chat-custom-model");
+      const customModelVal = customModelInput ? (customModelInput.value || "").trim() : "";
+      const dropdownModelVal = (document.getElementById("free-chat-model").value || "").trim();
+      const modelVal = customModelVal || dropdownModelVal || null;
       const sysPromptVal = (document.getElementById("free-chat-system-prompt").value || "").trim() || null;
       const message = (inputEl.value || "").trim();
 

@@ -114,6 +114,8 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
         norm_path == "/api/status"
         or norm_path == "/api/agents"
         or norm_path == "/api/defense-tools"
+        or norm_path == "/api/knowledge"
+        or norm_path.startswith("/api/knowledge/")
         or norm_path == "/api/reports"
         or norm_path.startswith("/api/reports/")
         or norm_path == "/api/memory"
@@ -150,6 +152,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
                 "/api/attachments/parse",
                 "/api/agents/orchestrate",
                 "/api/defense-tools/run",
+                "/api/knowledge",
                 "/api/chat",
                 "/api/chat/free",
             }
@@ -159,9 +162,13 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
             )
         ):
             return True
+        if norm_method == "PUT" and norm_path.startswith("/api/knowledge/"):
+            return True
         if norm_method == "GET" and norm_path.startswith("/api/chat"):
             return True
-        if norm_method == "DELETE" and norm_path == "/api/chat/history":
+        if norm_method == "DELETE" and (
+            norm_path == "/api/chat/history" or norm_path.startswith("/api/knowledge/")
+        ):
             return True
         return False
 

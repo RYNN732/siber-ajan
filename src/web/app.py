@@ -48,6 +48,11 @@ from src.core.chat_history import ChatHistoryStore
 from src.core.free_chat import FreeChatService, list_available_models
 from src.core.job_manager import JobManager
 from src.core.kb_seeder import seed_knowledge_base
+from src.core.knowledge_manager import (
+    ALLOWED_KB_CATEGORIES,
+    KnowledgeBaseError,
+    KnowledgeManager,
+)
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.notifier import WebhookNotifier
@@ -322,6 +327,24 @@ class DefenseToolRunRequest(BaseModel):
     target_path: str = Field(default=".", min_length=1, max_length=260)
 
 
+class KnowledgeItemCreateRequest(BaseModel):
+    """Request payload for adding a categorized knowledge base card."""
+
+    title: str = Field(..., min_length=1, max_length=180)
+    category: str = Field(default="custom_notes", min_length=1, max_length=40)
+    content: str = Field(..., min_length=1, max_length=32000)
+    tags: list[str] = Field(default_factory=list)
+
+
+class KnowledgeItemUpdateRequest(BaseModel):
+    """Request payload for updating an existing knowledge base card."""
+
+    title: Optional[str] = Field(default=None, min_length=1, max_length=180)
+    category: Optional[str] = Field(default=None, min_length=1, max_length=40)
+    content: Optional[str] = Field(default=None, min_length=1, max_length=32000)
+    tags: Optional[list[str]] = None
+
+
 class ReportImportRequest(BaseModel):
     """Request payload for passive Nmap XML or OWASP ZAP JSON upload and prioritization."""
 
@@ -420,6 +443,7 @@ def create_app(
     rate_limit_window_seconds: int | None = None,
     defense_allowed_root: str | Path | None = None,
     defense_runner: DefenseToolRunner | None = None,
+    knowledge_dir: str | Path | None = None,
 ) -> FastAPI:
     """Create a configured FastAPI application instance."""
     load_dotenv()
@@ -1654,6 +1678,90 @@ def create_app(
 
     specialist_registry = SpecialistAgentRegistry()
     resolved_defense_root = Path(defense_allowed_root or Path.cwd()).resolve()
+    resolved_knowledge_dir = Path(knowledge_dir or "knowledge_base").resolve()
+
+    def _get_knowledge_manager(audit_logger: AuditLogger) -> KnowledgeManager:
+        return KnowledgeManager(
+            base_dir=resolved_knowledge_dir,
+            audit_logger=audit_logger,
+            security_guard=SecurityGuard(),
+        )
+
+    @application.get("/api/knowledge")
+    def list_or_search_knowledge(
+        q: str = Query(default="", description="Anahtar kelime araması"),
+        category: str = Query(default="", description="Kategori filtresi"),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        """List or search categorized knowledge base cards."""
+        audit_logger, _, _ = _get_services()
+        km = _get_knowledge_manager(audit_logger)
+        try:
+            items = km.list_items(
+                category=category.strip() or None,
+                query=q.strip() or None,
+                limit=limit,
+            )
+        except KnowledgeBaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "count": len(items),
+            "query": q,
+            "category": category or None,
+            "categories": list(ALLOWED_KB_CATEGORIES),
+            "items": items,
+        }
+
+    @application.post("/api/knowledge", status_code=201)
+    def create_knowledge_item(request: KnowledgeItemCreateRequest) -> dict[str, Any]:
+        """Create a new secret-redacted knowledge card under knowledge_base/<category>/."""
+        audit_logger, _, _ = _get_services()
+        km = _get_knowledge_manager(audit_logger)
+        try:
+            created = km.add_item(
+                title=request.title,
+                category=request.category,
+                content=request.content,
+                tags=request.tags,
+            )
+        except KnowledgeBaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "CREATED", "item": created}
+
+    @application.put("/api/knowledge/{item_id:path}")
+    def update_knowledge_item(
+        item_id: str,
+        request: KnowledgeItemUpdateRequest,
+    ) -> dict[str, Any]:
+        """Update an editable user knowledge card."""
+        audit_logger, _, _ = _get_services()
+        km = _get_knowledge_manager(audit_logger)
+        try:
+            updated = km.update_item(
+                item_id,
+                title=request.title,
+                category=request.category,
+                content=request.content,
+                tags=request.tags,
+            )
+        except KnowledgeBaseError as exc:
+            msg = str(exc)
+            code = 404 if "bulunamadı" in msg else 400
+            raise HTTPException(status_code=code, detail=msg) from exc
+        return {"status": "UPDATED", "item": updated}
+
+    @application.delete("/api/knowledge/{item_id:path}")
+    def delete_knowledge_item(item_id: str) -> dict[str, Any]:
+        """Delete a user knowledge card (path traversal & built-in docs protected)."""
+        audit_logger, _, _ = _get_services()
+        km = _get_knowledge_manager(audit_logger)
+        try:
+            deleted = km.delete_item(item_id)
+        except KnowledgeBaseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Bilgi kartı bulunamadı.")
+        return {"status": "DELETED", "id": item_id}
 
     @application.get("/api/defense-tools")
     def list_defense_tools() -> dict[str, Any]:
@@ -1786,6 +1894,7 @@ def create_app(
             audit_logger=audit_logger,
             tool_registry=registry,
             knowledge_base=knowledge_base,
+            knowledge_manager=_get_knowledge_manager(audit_logger),
         )
         try:
             return orchestrator.orchestrate_task(

@@ -21,6 +21,7 @@ from src.agents.verification_agent import VerificationAgent
 from src.core.attachments import normalize_chat_attachments
 from src.core.audit import AuditLogger
 from src.core.chat_history import ChatHistoryStore
+from src.core.knowledge_manager import KnowledgeManager
 from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.security_guard import PROMPT_INJECTION_GUARD_RULE, SecurityGuard
@@ -46,6 +47,7 @@ class OrchestratorAgent(BaseAgent):
         verification_agent: VerificationAgent | None = None,
         reporting_agent: ReportingAgent | None = None,
         knowledge_base: KnowledgeBase | None = None,
+        knowledge_manager: KnowledgeManager | None = None,
         *,
         use_llm: bool = True,
     ) -> None:
@@ -113,6 +115,10 @@ class OrchestratorAgent(BaseAgent):
         )
         self.specialist_registry = SpecialistAgentRegistry()
         self.security_guard = SecurityGuard()
+        self.knowledge_manager = knowledge_manager or KnowledgeManager(
+            audit_logger=self.audit_logger,
+            security_guard=self.security_guard,
+        )
         self._use_llm = use_llm
 
     @property
@@ -631,10 +637,25 @@ class OrchestratorAgent(BaseAgent):
                 }
             )
 
+        # 2b. Retrieve up to 3 relevant Knowledge Base cards (only injected when hits exist)
+        kb_hits = self.knowledge_manager.search_knowledge(effective_task, top_k=3)
+
         # 3. Build isolated user context (redacting secrets & wrapping external data)
         context_sections = [
             f"### Kullanıcı Görevi\n{self.security_guard.redact_secrets(effective_task)}"
         ]
+        if kb_hits:
+            kb_blocks: list[str] = []
+            for hit in kb_hits:
+                kb_blocks.append(
+                    f"[{hit['category']}] {hit['title']} (id={hit['id']}):\n"
+                    f"{self.security_guard.redact_secrets(hit.get('snippet') or hit.get('content') or '')}"
+                )
+            kb_payload = "\n\n---\n\n".join(kb_blocks)
+            context_sections.append(
+                "### İlgili Bilgi Tabanı Kayıtları\n"
+                f"<knowledge_base_context>\n{kb_payload}\n</knowledge_base_context>"
+            )
         if raw_report_text:
             isolated_rep = self.security_guard.isolate_untrusted_data(raw_report_text)
             context_sections.append(
@@ -869,6 +890,16 @@ class OrchestratorAgent(BaseAgent):
             "answer": final_answer,
             "selection_mode": selection_mode,
             "selected_agents": specialist_records,
+            "knowledge_hits_count": len(kb_hits),
+            "knowledge_hits": [
+                {
+                    "id": h["id"],
+                    "title": h["title"],
+                    "category": h["category"],
+                    "score": h.get("score", 0),
+                }
+                for h in kb_hits
+            ],
             "llm_calls_count": llm_calls_count,
             "history_turns_sent": len(history_messages),
             "report_context_name": report_context_name,

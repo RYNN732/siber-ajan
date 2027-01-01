@@ -1124,6 +1124,15 @@
         <p>Modüler Savunma Güvenliği Analizi, Hafıza ve Denetim Merkezi</p>
       </div>
       <div class="header-actions">
+        <a
+          href="/api/kali/ui"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn-secondary"
+          id="kali-lab-nav-link"
+          style="text-decoration:none; border-color:rgba(168,85,247,0.5); color:#d8b4fe; padding:6px 12px; font-size:0.82rem;"
+          title="Yerel Kali Lab arayüzünü yeni sekmede aç"
+        >Kali Lab</a>
         <div class="badge-local">
           <span class="dot"></span>
           <span>Yalnızca Yerel Erişim (127.0.0.1)</span>
@@ -1164,6 +1173,7 @@
       <button class="tab-btn" data-tab="free-chat" role="tab">Serbest Sohbet</button>
       <button class="tab-btn" data-tab="reports" role="tab">Raporlar</button>
       <button class="tab-btn" data-tab="analytics" role="tab">Trend &amp; Zamanlama</button>
+      <button class="tab-btn" data-tab="knowledge" role="tab">Bilgi Tabanı</button>
       <button class="tab-btn" data-tab="memory" role="tab">Hafıza Arama</button>
       <button class="tab-btn" data-tab="audit" role="tab">Denetim Kayıtları (Audit Log)</button>
     </nav>
@@ -1730,6 +1740,76 @@
       </div>
     </section>
 
+    <!-- Tab: Bilgi Tabanı (Kalıcı & Güncellenebilir Vaka Hafızası) -->
+    <section id="panel-knowledge" class="panel">
+      <div class="section-header">
+        <div>
+          <h2>Bilgi Tabanı (Kalıcı Vaka Hafızası)</h2>
+          <p class="muted" style="margin-top:2px;">
+            Kategorize edilmiş notlar, çözüm şablonları ve CTF/lab bulguları ekleyin; Çoklu Uzman Orkestratörü ilgili kayıtları otomatik bağlama alır (gizli anahtarlar otomatik maskelenir).
+          </p>
+        </div>
+        <button type="button" class="btn-secondary" id="kb-refresh-btn">Yenile</button>
+      </div>
+
+      <div class="form-grid" style="margin-bottom:14px;">
+        <div>
+          <label for="kb-search-input">Bilgi Tabanında Ara</label>
+          <input type="text" id="kb-search-input" placeholder="Örn: SUID, SQLi, Kerberos, SMB..." />
+        </div>
+        <div>
+          <label for="kb-category-filter">Kategori Filtresi</label>
+          <div style="display:flex; gap:8px;">
+            <select id="kb-category-filter">
+              <option value="">Tüm Kategoriler</option>
+              <option value="owasp">owasp</option>
+              <option value="linux_privesc">linux_privesc</option>
+              <option value="windows_ad">windows_ad</option>
+              <option value="network">network</option>
+              <option value="custom_notes">custom_notes</option>
+            </select>
+            <button type="button" class="btn-secondary" id="kb-search-btn">Ara</button>
+          </div>
+        </div>
+      </div>
+
+      <details class="sysprompt-details" open style="margin-bottom:16px;">
+        <summary>Yeni Bilgi Kartı / Not / Çözüm Şablonu Ekle</summary>
+        <form id="kb-add-form" style="margin-top:10px;">
+          <div class="form-grid">
+            <div>
+              <label for="kb-title">Başlık</label>
+              <input type="text" id="kb-title" placeholder="Örn: PHP File Upload Doğrulama Kontrol Listesi" required />
+            </div>
+            <div>
+              <label for="kb-category">Kategori</label>
+              <select id="kb-category">
+                <option value="owasp">owasp</option>
+                <option value="linux_privesc">linux_privesc</option>
+                <option value="windows_ad">windows_ad</option>
+                <option value="network">network</option>
+                <option value="custom_notes" selected>custom_notes</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-bottom:10px;">
+            <label for="kb-tags">Etiketler (virgülle ayrılmış, isteğe bağlı)</label>
+            <input type="text" id="kb-tags" placeholder="Örn: php, upload, hardening, ctf" />
+          </div>
+          <div style="margin-bottom:10px;">
+            <label for="kb-content">İçerik (Markdown / Not / Çözüm)</label>
+            <textarea id="kb-content" rows="4" placeholder="Notunuzu, kontrol listenizi veya çözüm şablonunu yazın..." required></textarea>
+          </div>
+          <button type="submit" class="btn" id="kb-submit-btn">Bilgi Kartını Kaydet</button>
+        </form>
+      </details>
+
+      <div id="kb-alert" class="alert"></div>
+      <div id="kb-cards-list" style="display:flex; flex-direction:column; gap:12px; margin-top:12px;">
+        <p class="muted">Bilgi tabanı kayıtları yükleniyor...</p>
+      </div>
+    </section>
+
     <!-- Tab 4: Hafıza Arama -->
     <section id="panel-memory" class="panel">
       <div class="section-header">
@@ -1825,6 +1905,7 @@
         loadSchedules();
         loadSuppressions();
       }
+      if (tabId === "knowledge") loadKnowledgeCards();
       if (tabId === "memory") loadMemory();
       if (tabId === "audit") loadAudit();
     }
@@ -3304,6 +3385,131 @@
     if (refreshDefenseBtn) {
       refreshDefenseBtn.addEventListener("click", () => loadDefenseTools());
     }
+
+    // --- Kalıcı & Güncellenebilir Bilgi Tabanı (Knowledge Base) ---
+    async function loadKnowledgeCards() {
+      const listEl = document.getElementById("kb-cards-list");
+      const q = (document.getElementById("kb-search-input")?.value || "").trim();
+      const cat = (document.getElementById("kb-category-filter")?.value || "").trim();
+      if (!listEl) return;
+      try {
+        const params = new URLSearchParams();
+        if (q) params.set("q", q);
+        if (cat) params.set("category", cat);
+        const url = params.toString() ? `/api/knowledge?${params.toString()}` : "/api/knowledge";
+        const res = await fetch(url);
+        const data = await res.json();
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (items.length === 0) {
+          listEl.innerHTML = '<p class="muted">Eşleşen bilgi kartı bulunamadı.</p>';
+          return;
+        }
+        listEl.innerHTML = items
+          .map((item) => {
+            const tagsHtml = (item.tags || [])
+              .map((t) => `<span class="specialist-badge">#${escapeHtml(t)}</span>`)
+              .join(" ");
+            const delBtn = item.editable
+              ? `<button type="button" class="btn-secondary kb-delete-btn" data-kb-id="${escapeHtml(item.id)}" style="border-color:rgba(239,68,68,0.45); color:#fca5a5; padding:4px 10px; font-size:0.78rem;">Sil</button>`
+              : '<span class="pill pill-info">Yerleşik</span>';
+            const previewText = item.snippet || item.content || "";
+            const trimmed = previewText.length > 600 ? previewText.slice(0, 600) + "..." : previewText;
+            return `
+              <div class="stat-card" style="padding:14px 16px;">
+                <div class="memory-header" style="margin-bottom:8px;">
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <strong>${escapeHtml(item.title)}</strong>
+                    <span class="pill pill-ok">${escapeHtml(item.category)}</span>
+                    ${tagsHtml}
+                  </div>
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <span class="muted" style="font-size:0.76rem;"><code>${escapeHtml(item.id)}</code></span>
+                    ${delBtn}
+                  </div>
+                </div>
+                <div class="free-chat-body" style="font-size:0.86rem;">${renderFreeChatMarkdown(trimmed)}</div>
+              </div>`;
+          })
+          .join("");
+
+        listEl.querySelectorAll(".kb-delete-btn").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const id = btn.getAttribute("data-kb-id");
+            const alertBox = document.getElementById("kb-alert");
+            if (!id) return;
+            try {
+              const delRes = await fetch(`/api/knowledge/${encodeURIComponent(id)}`, {
+                method: "DELETE",
+              });
+              const delData = await delRes.json().catch(() => ({}));
+              if (!delRes.ok) {
+                alertBox.className = "alert show error";
+                alertBox.textContent = `Silme hatası: ${delData.detail || "Kart silinemedi."}`;
+              } else {
+                alertBox.className = "alert show success";
+                alertBox.textContent = `Bilgi kartı silindi (${id}).`;
+                loadKnowledgeCards();
+              }
+            } catch (err) {
+              alertBox.className = "alert show error";
+              alertBox.textContent = `İstek hatası: ${err.message}`;
+            }
+          });
+        });
+      } catch (err) {
+        listEl.innerHTML = `<p class="muted">Bilgi tabanı yüklenemedi: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    document.getElementById("kb-refresh-btn")?.addEventListener("click", () => loadKnowledgeCards());
+    document.getElementById("kb-search-btn")?.addEventListener("click", () => loadKnowledgeCards());
+    document.getElementById("kb-category-filter")?.addEventListener("change", () => loadKnowledgeCards());
+    document.getElementById("kb-search-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        loadKnowledgeCards();
+      }
+    });
+
+    document.getElementById("kb-add-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const title = document.getElementById("kb-title").value.trim();
+      const category = document.getElementById("kb-category").value;
+      const tagsRaw = document.getElementById("kb-tags").value.trim();
+      const content = document.getElementById("kb-content").value.trim();
+      const btn = document.getElementById("kb-submit-btn");
+      const alertBox = document.getElementById("kb-alert");
+      const tags = tagsRaw ? tagsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
+
+      btn.disabled = true;
+      btn.textContent = "Kaydediliyor...";
+      alertBox.className = "alert";
+      try {
+        const res = await fetch("/api/knowledge", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, category, content, tags }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Hata: ${data.detail || "Bilgi kartı kaydedilemedi."}`;
+        } else {
+          document.getElementById("kb-title").value = "";
+          document.getElementById("kb-tags").value = "";
+          document.getElementById("kb-content").value = "";
+          alertBox.className = "alert show success";
+          alertBox.textContent = `Bilgi kartı kaydedildi: ${data.item?.title || title} (${data.item?.category || category}).`;
+          loadKnowledgeCards();
+        }
+      } catch (err) {
+        alertBox.className = "alert show error";
+        alertBox.textContent = `İstek hatası: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Bilgi Kartını Kaydet";
+      }
+    });
 
     const defenseForm = document.getElementById("defense-tool-form");
     if (defenseForm) {

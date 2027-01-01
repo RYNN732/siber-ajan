@@ -71,6 +71,7 @@ from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_importer import SecurityReportImporter
 from src.tools.report_parser import PassiveReportParser
+from kali_router import router as kali_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
@@ -492,6 +493,7 @@ def create_app(
         description="Modüler otonom savunma güvenliği ajanı için yerel (127.0.0.1) yönetim arayüzü.",
         version="3.2.0",
     )
+    application.include_router(kali_router)
 
     def _get_services() -> tuple[AuditLogger, KnowledgeBase, ToolRegistry]:
         audit_logger = AuditLogger(db_path=audit_path)

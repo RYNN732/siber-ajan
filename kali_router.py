@@ -63,6 +63,17 @@ def kali_ui():
   .btn-chat:disabled { background: #21262d; color: #6e7681; cursor: not-allowed; }
   .btn-basket { background: #8957e5; color: #fff; font-size: 13px; padding: 7px 14px; }
   .btn-basket:disabled { background: #21262d; color: #6e7681; cursor: not-allowed; }
+  .btn-cve { background: #0969da; color: #fff; font-size: 13px; padding: 7px 14px; }
+  .btn-cve:disabled { background: #21262d; color: #6e7681; cursor: not-allowed; }
+  .sev-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .sev-CRITICAL { background: #da363333; color: #ff7b72; border: 1px solid #f85149; }
+  .sev-HIGH { background: #d2992233; color: #f0883e; border: 1px solid #d29922; }
+  .sev-MEDIUM { background: #9e6a0333; color: #e3b341; border: 1px solid #bb8009; }
+  .sev-LOW { background: #23863633; color: #7ee787; border: 1px solid #2ea043; }
+  .sev-UNKNOWN { background: #21262d; color: #8b949e; border: 1px solid #30363d; }
+  .cve-item { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 10px 12px; margin-top: 8px; font-size: 13px; }
+  .cve-item a { color: #58a6ff; text-decoration: none; }
+  .cve-item a:hover { text-decoration: underline; }
   .btn-danger-sm { background: #21262d; color: #ff7b72; border: 1px solid #f8514966; font-size: 12px; padding: 5px 10px; }
   .output-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 10px; flex-wrap: wrap; }
   .btn-group { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -116,11 +127,25 @@ def kali_ui():
     <div class="output-header">
       <label style="margin-bottom:0;">Terminal Çıktısı</label>
       <div class="btn-group">
+        <button id="enrichCveBtn" class="btn-cve" type="button" onclick="enrichCurrentOutputWithCves()" disabled>CVE / CVSS Zenginleştir</button>
         <button id="addToBasketBtn" class="btn-basket" type="button" onclick="addCurrentToBasket()" disabled>Vaka Sepetine Ekle</button>
         <button id="sendToChatBtn" class="btn-chat" type="button" onclick="sendToExpertChat()" disabled>Uzman Sohbete Gönder</button>
       </div>
     </div>
     <pre id="outputBox">Hazır.</pre>
+  </div>
+
+  <div id="cveResultCard" class="card" style="display:none;">
+    <div class="output-header">
+      <div class="btn-group">
+        <strong>Pasif CVE &amp; CVSS İstihbaratı (NIST NVD 2.0)</strong>
+        <span id="cveCountBadge" class="badge">0 CVE</span>
+      </div>
+      <div class="btn-group">
+        <button id="addCveToBasketBtn" class="btn-basket" type="button" onclick="addCveSummaryToBasket()" disabled>CVE Özetini Vaka Sepetine Ekle</button>
+      </div>
+    </div>
+    <div id="cveResultBody" style="font-size:13px; color:#8b949e;">Henüz sorgu yapılmadı.</div>
   </div>
 
   <div id="evidenceBasketCard" class="card">
@@ -178,6 +203,7 @@ def kali_ui():
 const EVIDENCE_BASKET_KEY = 'siber_ajan_evidence_basket';
 const ACTIVE_ENGAGEMENT_KEY = 'siber_ajan_active_engagement_id';
 let lastValidScan = null;
+let lastCveResult = null;
 let cachedEngagements = [];
 let activeEngagement = null;
 
@@ -474,6 +500,129 @@ function sendToExpertChat() {
   window.location.href = '/?tab=chat&from=kali';
 }
 
+async function enrichCurrentOutputWithCves() {
+  if (!lastValidScan || !lastValidScan.output) return;
+  const btn = document.getElementById('enrichCveBtn');
+  const card = document.getElementById('cveResultCard');
+  const bodyEl = document.getElementById('cveResultBody');
+  const badgeEl = document.getElementById('cveCountBadge');
+  const addCveBtn = document.getElementById('addCveToBasketBtn');
+
+  lastCveResult = null;
+  if (card) card.style.display = 'block';
+  if (bodyEl) bodyEl.textContent = 'NIST NVD 2.0 üzerinden pasif CVE/CVSS sorgusu yapılıyor...';
+  if (badgeEl) badgeEl.textContent = 'Sorgulanıyor...';
+  if (addCveBtn) addCveBtn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'NVD Sorgulanıyor...';
+  }
+
+  try {
+    const res = await fetch('/api/cve/enrich', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: lastValidScan.output })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (bodyEl) bodyEl.innerHTML = `<span style="color:#ff7b72;">${escHtml(data.detail || 'CVE zenginleştirme başarısız.')}</span>`;
+      if (badgeEl) badgeEl.textContent = 'Hata';
+      return;
+    }
+
+    lastCveResult = data;
+    const detected = Array.isArray(data.detected) ? data.detected : [];
+    const cves = Array.isArray(data.cves) ? data.cves : [];
+    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+
+    if (badgeEl) badgeEl.textContent = `${cves.length} CVE`;
+    if (addCveBtn) addCveBtn.disabled = !data.markdown_summary;
+
+    const detHtml = detected.length > 0
+      ? `<div style="margin-bottom:8px;"><strong>Tespit Edilen Sürümler:</strong> ${detected.map(d => `<span class="badge" style="margin-right:6px;">${escHtml(d.product)} ${escHtml(d.version)}</span>`).join('')}</div>`
+      : '<div style="margin-bottom:8px;">Çıktıda bilinen yazılım sürümü tespit edilemedi.</div>';
+
+    const warnHtml = warnings.length > 0
+      ? `<div style="color:#f0883e; margin-top:6px;">${warnings.map(w => `<div>⚠ ${escHtml(w)}</div>`).join('')}</div>`
+      : '';
+
+    const cveHtml = cves.length > 0
+      ? cves.map(c => {
+          const sev = escHtml(c.severity || 'UNKNOWN');
+          const score = c.cvss_score !== null && c.cvss_score !== undefined ? Number(c.cvss_score).toFixed(1) : 'N/A';
+          return `
+            <div class="cve-item">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div>
+                  <a href="${escHtml(c.nvd_url)}" target="_blank" rel="noopener noreferrer"><strong>${escHtml(c.cve_id)}</strong></a>
+                  <span style="color:#8b949e;"> · ${escHtml(c.product)} ${escHtml(c.version)}</span>
+                </div>
+                <div>
+                  <span class="sev-badge sev-${sev}">${sev} · CVSS ${score}</span>
+                </div>
+              </div>
+              <div style="color:#c9d1d9; margin-top:6px;">${escHtml(c.summary || '')}</div>
+            </div>
+          `;
+        }).join('')
+      : '<div style="color:#8b949e;">NVD 2.0 üzerinde eşleşen CVE kaydı dönmedi.</div>';
+
+    if (bodyEl) bodyEl.innerHTML = detHtml + cveHtml + warnHtml;
+  } catch (e) {
+    if (bodyEl) bodyEl.innerHTML = `<span style="color:#ff7b72;">NVD sorgu hatası: ${escHtml(e.message)}</span>`;
+    if (badgeEl) badgeEl.textContent = 'Hata';
+  } finally {
+    if (btn) {
+      btn.disabled = !lastValidScan;
+      btn.textContent = 'CVE / CVSS Zenginleştir';
+    }
+  }
+}
+
+async function addCveSummaryToBasket() {
+  if (!lastCveResult || !lastCveResult.markdown_summary) return;
+  const engId = getSelectedEngagementId();
+  const targetVal = (lastValidScan && lastValidScan.target) || (activeEngagement ? activeEngagement.target : '');
+  const entry = {
+    tool: 'nvd_cve_enricher',
+    target: targetVal,
+    command: 'POST /api/cve/enrich (NIST NVD 2.0)',
+    output: lastCveResult.markdown_summary,
+    timestamp: new Date().toISOString()
+  };
+
+  if (engId) {
+    try {
+      const res = await fetch(`/api/engagements/${engId}/evidences`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tool: entry.tool,
+          target: entry.target,
+          command: entry.command,
+          output: entry.output
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'CVE özeti vakaya kaydedilemedi.');
+        return;
+      }
+      await loadEngagements(String(engId));
+      return;
+    } catch (e) {
+      alert('CVE özeti kaydetme isteği başarısız oldu.');
+      return;
+    }
+  }
+
+  const items = loadBasket();
+  items.push(entry);
+  saveBasket(items);
+  renderBasket();
+}
+
 async function init() {
   renderBasket();
   await loadEngagements();
@@ -506,10 +655,13 @@ async function runTool(approved) {
   const box = document.getElementById('approvalBox');
   const sendBtn = document.getElementById('sendToChatBtn');
   const basketBtn = document.getElementById('addToBasketBtn');
+  const cveBtn = document.getElementById('enrichCveBtn');
 
   lastValidScan = null;
+  lastCveResult = null;
   if (sendBtn) sendBtn.disabled = true;
   if (basketBtn) basketBtn.disabled = true;
+  if (cveBtn) cveBtn.disabled = true;
   out.textContent = approved ? 'Kali üzerinde çalıştırılıyor...' : 'Kontrol ediliyor...';
   const res = await fetch('/api/kali/run', {
     method: 'POST',
@@ -540,6 +692,7 @@ async function runTool(approved) {
       };
       if (sendBtn) sendBtn.disabled = false;
       if (basketBtn) basketBtn.disabled = false;
+      if (cveBtn) cveBtn.disabled = false;
     }
   }
 }

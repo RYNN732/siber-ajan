@@ -46,6 +46,7 @@ from src.core.auth import (
     is_role_authorized,
 )
 from src.core.chat_history import ChatHistoryStore
+from src.core.cve_enricher import enrich_output_with_cves
 from src.core.engagement_manager import EngagementError, EngagementManager
 from src.core.free_chat import FreeChatService, list_available_models
 from src.core.job_manager import JobManager
@@ -354,6 +355,13 @@ class EngagementEvidenceCreateRequest(BaseModel):
     target: str = Field(default="", max_length=255)
     command: str = Field(default="", max_length=1000)
     output: str = Field(..., min_length=1, max_length=200000)
+
+
+class CveEnrichRequest(BaseModel):
+    """Request payload for passive NIST NVD 2.0 CVE & CVSS enrichment."""
+
+    text: str = Field(..., min_length=1, max_length=200000)
+    limit_per_product: int = Field(default=3, ge=1, le=10)
 
 
 class KnowledgeItemUpdateRequest(BaseModel):
@@ -1958,6 +1966,28 @@ def create_app(
         if not deleted:
             raise HTTPException(status_code=404, detail="Vaka bulunamadı.")
         return {"status": "DELETED", "engagement_id": engagement_id}
+
+    @application.post("/api/cve/enrich")
+    def enrich_cve_output(request: CveEnrichRequest) -> dict[str, Any]:
+        """Passively extract software versions and enrich them via NIST NVD 2.0 API."""
+        audit_logger, _, _ = _get_services()
+        result = enrich_output_with_cves(
+            request.text,
+            limit_per_product=request.limit_per_product,
+        )
+        audit_logger.log_event(
+            agent_name="cve_enricher",
+            action="cve_enrich",
+            target=f"{len(result['detected'])} software(s)",
+            status="WARNING" if result["warnings"] else "COMPLETED",
+            details={
+                "detected_count": len(result["detected"]),
+                "cve_count": len(result["cves"]),
+                "cache_hits": result["cache_hits"],
+                "warnings_count": len(result["warnings"]),
+            },
+        )
+        return result
 
     @application.get("/api/knowledge")
     def list_or_search_knowledge(

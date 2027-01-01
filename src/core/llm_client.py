@@ -22,6 +22,12 @@ DEFAULT_GEMINI_VISION_FALLBACKS: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-flash-latest",
 )
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_MODEL = "cognitivecomputations/dolphin-mistral-24b-venice-edition:free"
+DEFAULT_OPENROUTER_HEADERS: dict[str, str] = {
+    "HTTP-Referer": "http://127.0.0.1:8000",
+    "X-Title": "Siber Ajan",
+}
 
 
 def is_timeout_error(exc: BaseException) -> bool:
@@ -133,6 +139,9 @@ class OmniRouteClient:
         gemini_api_key: str | None = None,
         gemini_vision_model: str | None = None,
         gemini_base_url: str | None = None,
+        openrouter_api_key: str | None = None,
+        openrouter_default_model: str | None = None,
+        openrouter_base_url: str | None = None,
         audit_logger: AuditLogger | None = None,
         default_max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
@@ -155,6 +164,19 @@ class OmniRouteClient:
             gemini_base_url
             or os.getenv("GEMINI_BASE_URL", DEFAULT_GEMINI_BASE_URL)
         ).strip() or DEFAULT_GEMINI_BASE_URL
+        self.openrouter_api_key = (
+            openrouter_api_key
+            if openrouter_api_key is not None
+            else os.getenv("OPENROUTER_API_KEY", "")
+        ).strip()
+        self.openrouter_default_model = (
+            openrouter_default_model
+            or os.getenv("OPENROUTER_DEFAULT_MODEL", DEFAULT_OPENROUTER_MODEL)
+        ).strip() or DEFAULT_OPENROUTER_MODEL
+        self.openrouter_base_url = (
+            openrouter_base_url
+            or os.getenv("OPENROUTER_BASE_URL", DEFAULT_OPENROUTER_BASE_URL)
+        ).strip() or DEFAULT_OPENROUTER_BASE_URL
         self.fallback_models: list[str] = (
             _parse_fallback_models(fallback_models)
             if fallback_models is not None
@@ -212,10 +234,25 @@ class OmniRouteClient:
             if self.gemini_api_key
             else None
         )
+        self.openrouter_client: Any = (
+            OpenAI(
+                base_url=self.openrouter_base_url,
+                api_key=self.openrouter_api_key,
+                timeout=self.http_timeout,
+                max_retries=0,
+                default_headers=dict(DEFAULT_OPENROUTER_HEADERS),
+            )
+            if self.openrouter_api_key
+            else None
+        )
 
     @property
     def gemini_configured(self) -> bool:
         return bool(self.gemini_api_key and self.gemini_client is not None)
+
+    @property
+    def openrouter_configured(self) -> bool:
+        return bool(self.openrouter_api_key and self.openrouter_client is not None)
 
     @staticmethod
     def _build_user_content(
@@ -285,6 +322,7 @@ class OmniRouteClient:
         max_tokens: int | None = None,
         history_messages: list[dict[str, str]] | None = None,
         image_blocks: list[dict[str, Any]] | None = None,
+        provider: str | None = None,
         **kwargs: Any,
     ) -> str:
         """Send a single- or multi-turn (optionally multimodal) chat request with fallback chain."""
@@ -304,6 +342,51 @@ class OmniRouteClient:
                 "content": self._build_user_content(user_prompt, image_blocks=image_blocks),
             }
         )
+
+        norm_provider = str(provider or "default").strip().lower()
+        if norm_provider == "openrouter":
+            if not self.openrouter_configured:
+                raise ValueError("OPENROUTER_API_KEY .env dosyasında tanımlı değil.")
+            raw_or_model = str(model or "").strip() or self.openrouter_default_model
+            if raw_or_model.lower().startswith("openrouter/"):
+                raw_or_model = raw_or_model[len("openrouter/") :].strip()
+            target_or_model = raw_or_model or self.openrouter_default_model
+
+            self.last_attempted_models = [target_or_model]
+            self.last_fallback_used = False
+            or_kwargs = dict(kwargs)
+            merged_headers = dict(DEFAULT_OPENROUTER_HEADERS)
+            if isinstance(or_kwargs.get("extra_headers"), dict):
+                merged_headers.update(or_kwargs["extra_headers"])
+            or_kwargs["extra_headers"] = merged_headers
+
+            response = self.openrouter_client.chat.completions.create(
+                model=target_or_model,
+                messages=messages,
+                max_tokens=resolved_max_tokens,
+                **or_kwargs,
+            )
+            self.last_model = target_or_model
+            self.last_usage = _extract_token_usage(response)
+            if self.audit_logger is not None:
+                self.audit_logger.log_event(
+                    agent_name=agent_name,
+                    action="llm_chat",
+                    target=target,
+                    status="COMPLETED",
+                    details={
+                        "provider": "openrouter",
+                        "model": target_or_model,
+                        "tier": tier or "openrouter",
+                        "fallback_used": False,
+                        "attempted_models": self.last_attempted_models,
+                        "prompt_tokens": self.last_usage["prompt_tokens"],
+                        "completion_tokens": self.last_usage["completion_tokens"],
+                        "total_tokens": self.last_usage["total_tokens"],
+                    },
+                )
+            content = response.choices[0].message.content
+            return content or ""
 
         model_chain = self.build_model_chain(model=model, tier=tier)
         if image_blocks and self.gemini_configured:

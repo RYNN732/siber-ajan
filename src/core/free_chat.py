@@ -158,11 +158,16 @@ class FreeChatService:
         message: str = "",
         session_id: str | None = None,
         model: str | None = None,
+        provider: str = "default",
         system_prompt: str | None = None,
         history_limit: int | None = None,
         attachments: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Send a multi-turn general chat message without RAG, ScopeGuard, or report context."""
+        norm_provider = str(provider or "default").strip().lower() or "default"
+        if norm_provider not in {"default", "openrouter"}:
+            raise ValueError("Geçersiz sağlayıcı. İzin verilen değerler: default, openrouter.")
+
         text_docs, image_items, attachment_names = normalize_chat_attachments(attachments)
         clean_message = str(message or "").strip()
         if not clean_message and not attachment_names:
@@ -175,45 +180,57 @@ class FreeChatService:
         custom_prompt = str(system_prompt or "").strip()
         active_system_prompt = custom_prompt or DEFAULT_FREE_CHAT_SYSTEM_PROMPT
         explicit_model = str(model or "").strip()
-        env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
-        gemini_configured = bool(getattr(self.llm_client, "gemini_configured", False))
-        gemini_vision = (
-            str(getattr(self.llm_client, "gemini_vision_model", "") or "").strip()
-            if (image_items and gemini_configured)
-            else ""
-        )
-        # When images are attached and GEMINI_API_KEY is configured, prioritize Gemini Vision
-        # unless the user explicitly specified a custom non-default model.
-        primary_model = (
-            explicit_model
-            or gemini_vision
-            or env_free_model
-            or resolve_free_chat_default_model(self.llm_client)
-        )
 
-        # Build deduplicated candidate chain: primary -> (gemini vision if images) -> FALLBACK_MODELS -> STRONG/FAST
-        candidate_models: list[str] = []
-        raw_fallbacks = list(getattr(self.llm_client, "fallback_models", []) or [])
-        if not raw_fallbacks:
-            env_fb = os.getenv("FALLBACK_MODELS", "").strip()
-            if env_fb:
-                raw_fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()]
-        gemini_fallbacks = (
-            ["gemini-3.5-flash-lite", "gemini-flash-latest"]
-            if (image_items and gemini_configured)
-            else []
-        )
-        for cand in (
-            primary_model,
-            gemini_vision,
-            *gemini_fallbacks,
-            env_free_model,
-            *raw_fallbacks,
-            str(getattr(self.llm_client, "strong_model", "") or "").strip(),
-            str(getattr(self.llm_client, "fast_model", "") or "").strip(),
-        ):
-            if cand and cand not in candidate_models:
-                candidate_models.append(cand)
+        if norm_provider == "openrouter":
+            if not bool(getattr(self.llm_client, "openrouter_configured", False)):
+                raise ValueError("OPENROUTER_API_KEY .env dosyasında tanımlı değil.")
+            primary_model = (
+                explicit_model
+                or str(getattr(self.llm_client, "openrouter_default_model", "") or "").strip()
+                or os.getenv("OPENROUTER_DEFAULT_MODEL", "").strip()
+                or "cognitivecomputations/dolphin-mistral-24b-venice-edition:free"
+            )
+            candidate_models: list[str] = [primary_model]
+        else:
+            env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
+            gemini_configured = bool(getattr(self.llm_client, "gemini_configured", False))
+            gemini_vision = (
+                str(getattr(self.llm_client, "gemini_vision_model", "") or "").strip()
+                if (image_items and gemini_configured)
+                else ""
+            )
+            # When images are attached and GEMINI_API_KEY is configured, prioritize Gemini Vision
+            # unless the user explicitly specified a custom non-default model.
+            primary_model = (
+                explicit_model
+                or gemini_vision
+                or env_free_model
+                or resolve_free_chat_default_model(self.llm_client)
+            )
+
+            # Build deduplicated candidate chain: primary -> (gemini vision if images) -> FALLBACK_MODELS -> STRONG/FAST
+            candidate_models = []
+            raw_fallbacks = list(getattr(self.llm_client, "fallback_models", []) or [])
+            if not raw_fallbacks:
+                env_fb = os.getenv("FALLBACK_MODELS", "").strip()
+                if env_fb:
+                    raw_fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()]
+            gemini_fallbacks = (
+                ["gemini-3.5-flash-lite", "gemini-flash-latest"]
+                if (image_items and gemini_configured)
+                else []
+            )
+            for cand in (
+                primary_model,
+                gemini_vision,
+                *gemini_fallbacks,
+                env_free_model,
+                *raw_fallbacks,
+                str(getattr(self.llm_client, "strong_model", "") or "").strip(),
+                str(getattr(self.llm_client, "fast_model", "") or "").strip(),
+            ):
+                if cand and cand not in candidate_models:
+                    candidate_models.append(cand)
 
         prompt_parts = [effective_message]
         if text_docs:
@@ -264,6 +281,8 @@ class FreeChatService:
                 "agent_name": "free_chat",
                 "target": f"free_chat:{norm_session}",
             }
+            if norm_provider == "openrouter":
+                chat_kwargs["provider"] = "openrouter"
             if history_messages:
                 chat_kwargs["history_messages"] = history_messages
             if image_items:
@@ -352,6 +371,7 @@ class FreeChatService:
                 status="COMPLETED",
                 details={
                     "session_id": norm_session,
+                    "provider": norm_provider,
                     "model": selected_model,
                     "fallback_used": fallback_used,
                     "history_turns_sent": len(history_messages),
@@ -364,6 +384,7 @@ class FreeChatService:
         return {
             "status": "SUCCESS",
             "session_id": norm_session,
+            "provider": norm_provider,
             "answer": answer,
             "model": selected_model,
             "model_fallback_used": fallback_used,

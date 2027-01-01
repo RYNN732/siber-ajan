@@ -301,6 +301,10 @@ class FreeChatRequest(BaseModel):
 
     message: str = Field(default="", max_length=20000, description="User chat message.")
     session_id: str = Field(default="free_default", min_length=1, max_length=64)
+    provider: Literal["default", "openrouter"] = Field(
+        default="default",
+        description="Optional LLM provider for Free Chat (default or openrouter).",
+    )
     model: Optional[str] = Field(default=None, max_length=160)
     system_prompt: Optional[str] = Field(default=None, max_length=8000)
     attachments: list[dict[str, Any]] = Field(
@@ -2419,6 +2423,7 @@ def create_app(
                 request = FreeChatRequest(
                     message=str(form.get("message") or ""),
                     session_id=str(form.get("session_id") or "free_default").strip() or "free_default",
+                    provider=str(form.get("provider") or "default").strip().lower() or "default",
                     model=(str(form.get("model") or "").strip() or None),
                     system_prompt=(str(form.get("system_prompt") or "").strip() or None),
                     attachments=parsed_attachments,
@@ -2449,6 +2454,7 @@ def create_app(
             return service.send_message(
                 message=request.message,
                 session_id=request.session_id,
+                provider=request.provider,
                 model=request.model,
                 system_prompt=request.system_prompt,
                 attachments=request.attachments,

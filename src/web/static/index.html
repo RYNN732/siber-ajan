@@ -1454,6 +1454,16 @@
           <p class="muted" style="margin-top:2px;">RAG, ScopeGuard ve rapor bağlamından bağımsız çok turlu genel LLM sohbeti.</p>
         </div>
         <div class="free-chat-toolbar" style="margin-bottom:0;">
+          <select id="freeChatProvider" style="min-width:210px;" title="Sağlayıcı Seçici">
+            <option value="default">Varsayılan (Mevcut)</option>
+            <option value="openrouter">OpenRouter (Esnek / Açık Modeller)</option>
+          </select>
+          <select id="freeChatModel" style="display:none; min-width:260px;" title="OpenRouter Model Seçici">
+            <option value="cognitivecomputations/dolphin-mistral-24b-venice-edition:free">Dolphin Mistral 24B Venice (Free)</option>
+            <option value="deepseek/deepseek-chat-v3-0324:free">DeepSeek Chat v3 0324 (Free)</option>
+            <option value="mistralai/mistral-small-3.1-24b-instruct:free">Mistral Small 3.1 24B Instruct (Free)</option>
+            <option value="__custom__">Özel OpenRouter Model ID...</option>
+          </select>
           <select id="free-chat-model" style="min-width:220px;" title="Model Seçici">
             <option value="">Varsayılan Model (Yükleniyor...)</option>
           </select>
@@ -4028,15 +4038,43 @@
       });
     }
 
+    const freeChatProviderEl = document.getElementById("freeChatProvider");
+    const freeChatOrModelEl = document.getElementById("freeChatModel");
+    function syncFreeChatProviderUi() {
+      const isOpenRouter = freeChatProviderEl && freeChatProviderEl.value === "openrouter";
+      const defaultModelEl = document.getElementById("free-chat-model");
+      const refreshBtnEl = document.getElementById("free-refresh-models-btn");
+      const customInputEl = document.getElementById("free-chat-custom-model");
+      if (freeChatOrModelEl) freeChatOrModelEl.style.display = isOpenRouter ? "" : "none";
+      if (defaultModelEl) defaultModelEl.style.display = isOpenRouter ? "none" : "";
+      if (refreshBtnEl) refreshBtnEl.style.display = isOpenRouter ? "none" : "";
+      if (customInputEl) {
+        customInputEl.placeholder = isOpenRouter
+          ? "Özel OpenRouter Model ID (İsteğe Bağlı)"
+          : "Özel Model ID (İsteğe Bağlı)";
+      }
+    }
+    if (freeChatProviderEl) {
+      freeChatProviderEl.addEventListener("change", syncFreeChatProviderUi);
+      syncFreeChatProviderUi();
+    }
+
     async function submitFreeChatMessage() {
       const inputEl = document.getElementById("free-chat-input");
       const btn = document.getElementById("free-chat-submit-btn");
       const cancelBtn = document.getElementById("cancelFreeChatBtn");
       const alertBox = document.getElementById("free-chat-alert");
+      const providerVal = (freeChatProviderEl ? freeChatProviderEl.value : "default") || "default";
       const customModelInput = document.getElementById("free-chat-custom-model");
       const customModelVal = customModelInput ? (customModelInput.value || "").trim() : "";
-      const dropdownModelVal = (document.getElementById("free-chat-model").value || "").trim();
-      const modelVal = customModelVal || dropdownModelVal || null;
+      let modelVal = null;
+      if (providerVal === "openrouter") {
+        const orSelected = freeChatOrModelEl ? (freeChatOrModelEl.value || "").trim() : "";
+        modelVal = customModelVal || (orSelected && orSelected !== "__custom__" ? orSelected : null);
+      } else {
+        const dropdownModelVal = (document.getElementById("free-chat-model").value || "").trim();
+        modelVal = customModelVal || dropdownModelVal || null;
+      }
       const sysPromptVal = (document.getElementById("free-chat-system-prompt").value || "").trim() || null;
       const message = (inputEl.value || "").trim();
 
@@ -4076,6 +4114,7 @@
           body: JSON.stringify({
             message,
             session_id: sessionId,
+            provider: providerVal,
             model: modelVal,
             system_prompt: sysPromptVal,
             attachments: pendingAttachments,

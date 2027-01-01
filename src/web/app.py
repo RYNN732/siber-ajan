@@ -64,6 +64,8 @@ from src.tools.base import ToolRegistry
 from src.tools.cloud_auditor import CloudContainerAuditor
 from src.tools.code_scanner import CodeSecurityScanner
 from src.tools.config_auditor import ConfigHardeningAuditor
+from src.tools.defense_runner import DefenseRunnerError, DefenseToolRunner
+from src.tools.defense_tools import detect_installed_tools
 from src.tools.dependency_auditor import DependencySupplyChainAuditor
 from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
@@ -96,6 +98,7 @@ HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
         "/api/reports/import/start",
         "/api/attachments/parse",
         "/api/agents/orchestrate",
+        "/api/defense-tools/run",
         "/api/auth/login",
         "/api/chat",
         "/api/chat/free",
@@ -311,6 +314,13 @@ class OrchestrateRequest(BaseModel):
     attachments: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class DefenseToolRunRequest(BaseModel):
+    """Request payload for running a passive local DevSecOps audit tool."""
+
+    tool_id: str = Field(..., min_length=1, max_length=64)
+    target_path: str = Field(default=".", min_length=1, max_length=260)
+
+
 class ReportImportRequest(BaseModel):
     """Request payload for passive Nmap XML or OWASP ZAP JSON upload and prioritization."""
 
@@ -407,6 +417,8 @@ def create_app(
     rate_limit_general: int | None = None,
     rate_limit_heavy: int | None = None,
     rate_limit_window_seconds: int | None = None,
+    defense_allowed_root: str | Path | None = None,
+    defense_runner: DefenseToolRunner | None = None,
 ) -> FastAPI:
     """Create a configured FastAPI application instance."""
     load_dotenv()
@@ -1639,6 +1651,48 @@ def create_app(
         return parsed_list
 
     specialist_registry = SpecialistAgentRegistry()
+    resolved_defense_root = Path(defense_allowed_root or Path.cwd()).resolve()
+
+    @application.get("/api/defense-tools")
+    def list_defense_tools() -> dict[str, Any]:
+        """List passive local DevSecOps audit tools and their read-only installation status."""
+        which_fn = (
+            getattr(defense_runner, "_which", None)
+            if defense_runner is not None
+            else None
+        )
+        tools = (
+            detect_installed_tools(which_fn=which_fn)
+            if callable(which_fn)
+            else detect_installed_tools()
+        )
+        installed_count = sum(1 for item in tools if item.get("installed"))
+        return {
+            "count": len(tools),
+            "installed_count": installed_count,
+            "tools": tools,
+        }
+
+    @application.post("/api/defense-tools/run")
+    def run_defense_tool(request: DefenseToolRunRequest) -> dict[str, Any]:
+        """Run a registered passive local DevSecOps tool read-only inside the allowed project root."""
+        audit_logger, _, _ = _get_services()
+        runner = (
+            defense_runner
+            if defense_runner is not None
+            else DefenseToolRunner(
+                allowed_root=resolved_defense_root,
+                audit_logger=audit_logger,
+                security_guard=SecurityGuard(),
+            )
+        )
+        try:
+            return runner.run_tool(
+                tool_id=request.tool_id,
+                target_path=request.target_path,
+            )
+        except DefenseRunnerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @application.get("/api/agents")
     def list_specialist_agents() -> dict[str, Any]:

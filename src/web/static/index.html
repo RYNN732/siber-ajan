@@ -969,6 +969,31 @@
       color: #c7d2fe;
     }
 
+    .defense-tools-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .defense-tool-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .defense-tool-card:hover {
+      border-color: rgba(56, 189, 248, 0.6);
+    }
+
+    .defense-tool-card.selected {
+      border-color: #38bdf8;
+      background: rgba(56, 189, 248, 0.08);
+    }
+
     .diff-card .num {
       font-size: 1.5rem;
       font-weight: 700;
@@ -1133,6 +1158,7 @@
 
     <nav class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="run" role="tab">Yeni Analiz Başlat</button>
+      <button class="tab-btn" data-tab="defense-tools" role="tab">Kod &amp; Bağımlılık Denetimi</button>
       <button class="tab-btn" data-tab="import" role="tab">Rapor Yükle (Nmap / ZAP)</button>
       <button class="tab-btn" data-tab="chat" role="tab">Uzman Sohbet (CTF &amp; Lab)</button>
       <button class="tab-btn" data-tab="free-chat" role="tab">Serbest Sohbet</button>
@@ -1193,6 +1219,54 @@
         </div>
         <p id="async-job-summary" class="muted" style="margin-top:6px;">Görev durumu sorgulanıyor...</p>
         <div id="async-job-actions" style="margin-top:10px;"></div>
+      </div>
+    </section>
+
+    <!-- Tab: Kod & Bağımlılık Denetimi (Yerel Pasif DevSecOps Araçları) -->
+    <section id="panel-defense-tools" class="panel">
+      <div class="section-header">
+        <div>
+          <h2>Kod &amp; Bağımlılık Denetimi (Yerel Pasif DevSecOps)</h2>
+          <p class="muted" style="margin-top:2px;">
+            Yalnızca yerel proje dizini içinde salt-okunur SAST, gizli anahtar taraması ve bağımlılık (SCA) denetimi çalıştırır (<code>shell=False</code>, otomatik secret maskeleme).
+          </p>
+        </div>
+        <button type="button" class="btn-secondary" id="refresh-defense-tools-btn">Kurulumları Yenile</button>
+      </div>
+
+      <div id="defense-tools-grid" class="defense-tools-grid">
+        <p class="muted">Yerel DevSecOps araçları taranıyor...</p>
+      </div>
+
+      <form id="defense-tool-form">
+        <div class="form-grid">
+          <div>
+            <label for="defense-tool-select">Pasif Denetim Aracı</label>
+            <select id="defense-tool-select" required>
+              <option value="semgrep">Semgrep (SAST)</option>
+              <option value="gitleaks">Gitleaks (Secret Scanning)</option>
+              <option value="trivy">Trivy (SCA &amp; Misconfig)</option>
+              <option value="bandit">Bandit (Python SAST)</option>
+              <option value="pip_audit">pip-audit (Python SCA)</option>
+            </select>
+          </div>
+          <div>
+            <label for="defense-target-path">Yerel Klasör veya Dosya Yolu (Proje içi)</label>
+            <input type="text" id="defense-target-path" value="src" placeholder="Örn: src veya requirements.txt" required />
+          </div>
+        </div>
+        <button type="submit" class="btn" id="defense-run-btn">Denetimi Başlat</button>
+      </form>
+      <div id="defense-alert" class="alert"></div>
+
+      <div id="defense-output-box" style="display:none; margin-top:16px;">
+        <div class="section-header" style="margin-bottom:8px;">
+          <h3 style="font-size:0.96rem;">Denetim Çıktısı</h3>
+          <span id="defense-output-meta" class="pill pill-info">-</span>
+        </div>
+        <div class="report-viewer">
+          <pre id="defense-output-pre"></pre>
+        </div>
       </div>
     </section>
 
@@ -1733,6 +1807,9 @@
       document.querySelectorAll(".panel").forEach((panel) => {
         panel.classList.toggle("active", panel.id === "panel-" + tabId);
       });
+      if (tabId === "defense-tools") {
+        loadDefenseTools();
+      }
       if (tabId === "chat") {
         loadChatHistory();
         loadChatReportOptions();
@@ -3164,6 +3241,127 @@
     const orchToggleEl = document.getElementById("chat-orchestrator-toggle");
     if (orchToggleEl) {
       orchToggleEl.addEventListener("change", updateOrchestratorModePill);
+    }
+
+    // --- Yerel Pasif DevSecOps & Kod Denetim Araçları ---
+    async function loadDefenseTools() {
+      const grid = document.getElementById("defense-tools-grid");
+      const selectEl = document.getElementById("defense-tool-select");
+      if (!grid) return;
+      try {
+        const res = await fetch("/api/defense-tools");
+        const data = await res.json();
+        const tools = Array.isArray(data.tools) ? data.tools : [];
+        if (tools.length === 0) {
+          grid.innerHTML = '<p class="muted">Kayıtlı pasif denetim aracı bulunamadı.</p>';
+          return;
+        }
+        const currentSelected = selectEl ? selectEl.value : tools[0].id;
+        grid.innerHTML = tools
+          .map((t) => {
+            const badge = t.installed
+              ? '<span class="pill pill-ok">Kurulu</span>'
+              : '<span class="pill pill-warn">Kurulu Değil</span>';
+            const selectedCls = t.id === currentSelected ? " selected" : "";
+            return `
+              <div class="defense-tool-card${selectedCls}" data-defense-tool-id="${escapeHtml(t.id)}">
+                <div class="memory-header" style="margin-bottom:6px;">
+                  <strong>${escapeHtml(t.name)}</strong>
+                  ${badge}
+                </div>
+                <div style="margin-bottom:6px;">
+                  <span class="pill pill-info">${escapeHtml(t.category)}</span>
+                  <span class="muted" style="margin-left:6px;"><code>${escapeHtml(t.executable)}</code></span>
+                </div>
+                <p class="muted" style="font-size:0.8rem;">${escapeHtml(t.description)}</p>
+              </div>`;
+          })
+          .join("");
+
+        grid.querySelectorAll(".defense-tool-card").forEach((card) => {
+          card.addEventListener("click", () => {
+            const tid = card.getAttribute("data-defense-tool-id");
+            if (selectEl && tid) {
+              selectEl.value = tid;
+              if (tid === "pip_audit") {
+                const pathInput = document.getElementById("defense-target-path");
+                if (pathInput && pathInput.value.trim() === "src") {
+                  pathInput.value = "requirements.txt";
+                }
+              }
+            }
+            grid.querySelectorAll(".defense-tool-card").forEach((c) => {
+              c.classList.toggle("selected", c === card);
+            });
+          });
+        });
+      } catch (err) {
+        grid.innerHTML = `<p class="muted">Araç listesi yüklenemedi: ${escapeHtml(err.message)}</p>`;
+      }
+    }
+
+    const refreshDefenseBtn = document.getElementById("refresh-defense-tools-btn");
+    if (refreshDefenseBtn) {
+      refreshDefenseBtn.addEventListener("click", () => loadDefenseTools());
+    }
+
+    const defenseForm = document.getElementById("defense-tool-form");
+    if (defenseForm) {
+      defenseForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const toolId = document.getElementById("defense-tool-select").value;
+        const targetPath = document.getElementById("defense-target-path").value.trim() || ".";
+        const btn = document.getElementById("defense-run-btn");
+        const alertBox = document.getElementById("defense-alert");
+        const outBox = document.getElementById("defense-output-box");
+        const outPre = document.getElementById("defense-output-pre");
+        const outMeta = document.getElementById("defense-output-meta");
+
+        btn.disabled = true;
+        btn.textContent = "Denetleniyor...";
+        alertBox.className = "alert";
+        outBox.style.display = "none";
+
+        try {
+          const res = await fetch("/api/defense-tools/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tool_id: toolId, target_path: targetPath }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            alertBox.className = "alert show error";
+            alertBox.textContent = `Engellendi / Hata: ${data.detail || "Denetim başlatılamadı."}`;
+          } else if (data.status === "NOT_INSTALLED") {
+            alertBox.className = "alert show error";
+            alertBox.textContent = data.message || "Araç kurulu değil.";
+            outMeta.className = "pill pill-warn";
+            outMeta.textContent = "Kurulu Değil";
+            outPre.textContent =
+              `Kurulum Önerisi:\n  ${data.install_hint || "-"}\n\n` +
+              `Örnek Manuel Komut:\n  ${data.manual_command || "-"}`;
+            outBox.style.display = "block";
+          } else {
+            const findingsInfo =
+              typeof data.findings_count === "number"
+                ? ` · Bulgu: ${data.findings_count}`
+                : "";
+            alertBox.className = "alert show success";
+            alertBox.textContent = data.message || "Denetim tamamlandı.";
+            outMeta.className = "pill pill-ok";
+            outMeta.textContent = `${data.tool_name} · ${data.duration_ms} ms${findingsInfo}`;
+            outPre.textContent = data.output || "(Çıktı boş — bulgu raporlanmadı)";
+            outBox.style.display = "block";
+            loadStatus();
+          }
+        } catch (err) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `İstek hatası: ${err.message}`;
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Denetimi Başlat";
+        }
+      });
     }
 
     // --- Shared Multimodal Attachment Manager (Uzman Sohbet & Serbest Sohbet) ---

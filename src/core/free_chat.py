@@ -165,8 +165,8 @@ class FreeChatService:
     ) -> dict[str, Any]:
         """Send a multi-turn general chat message without RAG, ScopeGuard, or report context."""
         norm_provider = str(provider or "default").strip().lower() or "default"
-        if norm_provider not in {"default", "openrouter"}:
-            raise ValueError("Geçersiz sağlayıcı. İzin verilen değerler: default, openrouter.")
+        if norm_provider not in {"default", "openrouter", "groq"}:
+            raise ValueError("Geçersiz sağlayıcı. İzin verilen değerler: default, openrouter, groq.")
 
         text_docs, image_items, attachment_names = normalize_chat_attachments(attachments)
         clean_message = str(message or "").strip()
@@ -191,6 +191,16 @@ class FreeChatService:
                 or "cognitivecomputations/dolphin-mistral-24b-venice-edition:free"
             )
             candidate_models: list[str] = [primary_model]
+        elif norm_provider == "groq":
+            if not bool(getattr(self.llm_client, "groq_configured", False)):
+                raise ValueError("GROQ_API_KEY .env dosyasında tanımlı değil.")
+            primary_model = (
+                explicit_model
+                or str(getattr(self.llm_client, "groq_default_model", "") or "").strip()
+                or os.getenv("GROQ_DEFAULT_MODEL", "").strip()
+                or "llama-3.3-70b-versatile"
+            )
+            candidate_models = [primary_model]
         else:
             env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
             gemini_configured = bool(getattr(self.llm_client, "gemini_configured", False))
@@ -281,8 +291,8 @@ class FreeChatService:
                 "agent_name": "free_chat",
                 "target": f"free_chat:{norm_session}",
             }
-            if norm_provider == "openrouter":
-                chat_kwargs["provider"] = "openrouter"
+            if norm_provider in {"openrouter", "groq"}:
+                chat_kwargs["provider"] = norm_provider
             if history_messages:
                 chat_kwargs["history_messages"] = history_messages
             if image_items:

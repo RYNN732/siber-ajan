@@ -58,6 +58,7 @@ from src.core.knowledge_manager import (
 )
 from src.core.llm_client import (
     OmniRouteClient,
+    fetch_groq_models,
     fetch_openrouter_free_models,
     is_timeout_error,
 )
@@ -305,9 +306,9 @@ class FreeChatRequest(BaseModel):
 
     message: str = Field(default="", max_length=20000, description="User chat message.")
     session_id: str = Field(default="free_default", min_length=1, max_length=64)
-    provider: Literal["default", "openrouter"] = Field(
+    provider: Literal["default", "openrouter", "groq"] = Field(
         default="default",
-        description="Optional LLM provider for Free Chat (default or openrouter).",
+        description="Optional LLM provider for Free Chat (default, openrouter, or groq).",
     )
     model: Optional[str] = Field(default=None, max_length=160)
     system_prompt: Optional[str] = Field(default=None, max_length=8000)
@@ -2416,6 +2417,18 @@ def create_app(
         """Fetch live zero-cost `:free` models from OpenRouter with 10-minute TTL cache."""
         return fetch_openrouter_free_models(force_refresh=refresh)
 
+    @application.get("/api/groq/models")
+    def get_groq_models(
+        refresh: bool = Query(default=False, description="Bypass 10-minute cache when true."),
+    ) -> dict[str, Any]:
+        """Fetch active chat models from Groq with 10-minute TTL cache and fallback list."""
+        audit_logger, _, _ = _get_services()
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
+        return fetch_groq_models(
+            api_key=getattr(client, "groq_api_key", None),
+            force_refresh=refresh,
+        )
+
     @application.post("/api/chat/free")
     async def free_chat_message(raw_request: Request) -> dict[str, Any]:
         """Independent multi-turn general chat supporting JSON + attachments or multipart/form-data."""
@@ -2497,7 +2510,8 @@ def create_app(
                     "upstream_status": upstream_status if isinstance(upstream_status, int) else None,
                 },
             )
-            if request.provider == "openrouter":
+            if request.provider in {"openrouter", "groq"}:
+                provider_label = "Groq" if request.provider == "groq" else "OpenRouter"
                 raw_msg = ""
                 body_attr = getattr(exc, "body", None)
                 if isinstance(body_attr, dict):
@@ -2511,15 +2525,15 @@ def create_app(
                 safe_msg = SecurityGuard().redact_secrets(raw_msg).strip()[:400]
                 if isinstance(upstream_status, int) and 400 <= upstream_status <= 599:
                     detail_text = (
-                        f"OpenRouter HTTP {upstream_status}: {safe_msg}"
+                        f"{provider_label} HTTP {upstream_status}: {safe_msg}"
                         if safe_msg
-                        else f"OpenRouter HTTP {upstream_status} hatası."
+                        else f"{provider_label} HTTP {upstream_status} hatası."
                     )
                     raise HTTPException(status_code=upstream_status, detail=detail_text) from exc
                 detail_text = (
-                    f"OpenRouter hatası ({type(exc).__name__}): {safe_msg}"
+                    f"{provider_label} hatası ({type(exc).__name__}): {safe_msg}"
                     if safe_msg
-                    else "OpenRouter sunucusundan yanıt alınamadı."
+                    else f"{provider_label} sunucusundan yanıt alınamadı."
                 )
                 raise HTTPException(status_code=502, detail=detail_text) from exc
             raise HTTPException(

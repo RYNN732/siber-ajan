@@ -115,6 +115,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
         or norm_path == "/api/agents"
         or norm_path == "/api/defense-tools"
         or norm_path == "/api/openrouter/free-models"
+        or norm_path == "/api/groq/models"
         or norm_path == "/api/knowledge"
         or norm_path.startswith("/api/knowledge/")
         or norm_path == "/api/engagements"

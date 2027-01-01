@@ -1454,9 +1454,10 @@
           <p class="muted" style="margin-top:2px;">RAG, ScopeGuard ve rapor bağlamından bağımsız çok turlu genel LLM sohbeti.</p>
         </div>
         <div class="free-chat-toolbar" style="margin-bottom:0;">
-          <select id="freeChatProvider" style="min-width:210px;" title="Sağlayıcı Seçici">
+          <select id="freeChatProvider" style="min-width:220px;" title="Sağlayıcı Seçici">
             <option value="default">Varsayılan (Mevcut)</option>
             <option value="openrouter">OpenRouter (Esnek / Açık Modeller)</option>
+            <option value="groq">Groq (Hızlı / Yüksek Ücretsiz Kota)</option>
           </select>
           <select id="freeChatModel" style="display:none; min-width:260px;" title="OpenRouter Model Seçici">
             <option value="cognitivecomputations/dolphin-mistral-24b-venice-edition:free">Dolphin Mistral 24B Venice (Free)</option>
@@ -4042,19 +4043,19 @@
     const freeChatProviderEl = document.getElementById("freeChatProvider");
     const freeChatOrModelEl = document.getElementById("freeChatModel");
     const refreshOrModelsBtnEl = document.getElementById("refreshOpenRouterModelsBtn");
-    let openRouterModelsLoaded = false;
+    let loadedExternalProvider = "";
 
-    async function loadOpenRouterFreeModels(forceRefresh = false) {
+    async function loadProviderModels(provider, forceRefresh = false) {
       if (!freeChatOrModelEl) return;
+      if (provider !== "openrouter" && provider !== "groq") return;
       if (refreshOrModelsBtnEl) {
         refreshOrModelsBtnEl.disabled = true;
         refreshOrModelsBtnEl.textContent = "Yükleniyor...";
       }
-      const prevVal = freeChatOrModelEl.value;
+      const prevVal = loadedExternalProvider === provider ? freeChatOrModelEl.value : "";
+      const baseEndpoint = provider === "groq" ? "/api/groq/models" : "/api/openrouter/free-models";
+      const url = forceRefresh ? `${baseEndpoint}?refresh=true` : baseEndpoint;
       try {
-        const url = forceRefresh
-          ? "/api/openrouter/free-models?refresh=true"
-          : "/api/openrouter/free-models";
         const res = await fetch(url);
         if (!res.ok) return;
         const data = await res.json();
@@ -4073,17 +4074,25 @@
         }
         const customOpt = document.createElement("option");
         customOpt.value = "__custom__";
-        customOpt.textContent = "Özel OpenRouter Model ID...";
+        customOpt.textContent = provider === "groq"
+          ? "Özel Groq Model ID..."
+          : "Özel OpenRouter Model ID...";
         freeChatOrModelEl.appendChild(customOpt);
 
+        const defaultPreferred = provider === "groq" ? "llama-3.3-70b-versatile" : "";
         if (prevVal && Array.from(freeChatOrModelEl.options).some((o) => o.value === prevVal)) {
           freeChatOrModelEl.value = prevVal;
+        } else if (
+          defaultPreferred &&
+          Array.from(freeChatOrModelEl.options).some((o) => o.value === defaultPreferred)
+        ) {
+          freeChatOrModelEl.value = defaultPreferred;
         } else if (freeChatOrModelEl.options.length > 0) {
           freeChatOrModelEl.selectedIndex = 0;
         }
-        openRouterModelsLoaded = true;
+        loadedExternalProvider = provider;
       } catch (_) {
-        // Keep built-in fallback options on error
+        // Keep current fallback options on network error
       } finally {
         if (refreshOrModelsBtnEl) {
           refreshOrModelsBtnEl.disabled = false;
@@ -4093,21 +4102,26 @@
     }
 
     function syncFreeChatProviderUi() {
-      const isOpenRouter = freeChatProviderEl && freeChatProviderEl.value === "openrouter";
+      const providerVal = (freeChatProviderEl ? freeChatProviderEl.value : "default") || "default";
+      const isExternal = providerVal === "openrouter" || providerVal === "groq";
       const defaultModelEl = document.getElementById("free-chat-model");
       const refreshBtnEl = document.getElementById("free-refresh-models-btn");
       const customInputEl = document.getElementById("free-chat-custom-model");
-      if (freeChatOrModelEl) freeChatOrModelEl.style.display = isOpenRouter ? "" : "none";
-      if (refreshOrModelsBtnEl) refreshOrModelsBtnEl.style.display = isOpenRouter ? "" : "none";
-      if (defaultModelEl) defaultModelEl.style.display = isOpenRouter ? "none" : "";
-      if (refreshBtnEl) refreshBtnEl.style.display = isOpenRouter ? "none" : "";
+      if (freeChatOrModelEl) freeChatOrModelEl.style.display = isExternal ? "" : "none";
+      if (refreshOrModelsBtnEl) refreshOrModelsBtnEl.style.display = isExternal ? "" : "none";
+      if (defaultModelEl) defaultModelEl.style.display = isExternal ? "none" : "";
+      if (refreshBtnEl) refreshBtnEl.style.display = isExternal ? "none" : "";
       if (customInputEl) {
-        customInputEl.placeholder = isOpenRouter
-          ? "Özel OpenRouter Model ID (İsteğe Bağlı)"
-          : "Özel Model ID (İsteğe Bağlı)";
+        if (providerVal === "groq") {
+          customInputEl.placeholder = "Özel Groq Model ID (İsteğe Bağlı)";
+        } else if (providerVal === "openrouter") {
+          customInputEl.placeholder = "Özel OpenRouter Model ID (İsteğe Bağlı)";
+        } else {
+          customInputEl.placeholder = "Özel Model ID (İsteğe Bağlı)";
+        }
       }
-      if (isOpenRouter && !openRouterModelsLoaded) {
-        loadOpenRouterFreeModels(false);
+      if (isExternal && loadedExternalProvider !== providerVal) {
+        loadProviderModels(providerVal, false);
       }
     }
     if (freeChatProviderEl) {
@@ -4115,7 +4129,12 @@
       syncFreeChatProviderUi();
     }
     if (refreshOrModelsBtnEl) {
-      refreshOrModelsBtnEl.addEventListener("click", () => loadOpenRouterFreeModels(true));
+      refreshOrModelsBtnEl.addEventListener("click", () => {
+        const providerVal = (freeChatProviderEl ? freeChatProviderEl.value : "default") || "default";
+        if (providerVal === "openrouter" || providerVal === "groq") {
+          loadProviderModels(providerVal, true);
+        }
+      });
     }
 
     async function submitFreeChatMessage() {
@@ -4127,9 +4146,9 @@
       const customModelInput = document.getElementById("free-chat-custom-model");
       const customModelVal = customModelInput ? (customModelInput.value || "").trim() : "";
       let modelVal = null;
-      if (providerVal === "openrouter") {
-        const orSelected = freeChatOrModelEl ? (freeChatOrModelEl.value || "").trim() : "";
-        modelVal = customModelVal || (orSelected && orSelected !== "__custom__" ? orSelected : null);
+      if (providerVal === "openrouter" || providerVal === "groq") {
+        const extSelected = freeChatOrModelEl ? (freeChatOrModelEl.value || "").trim() : "";
+        modelVal = customModelVal || (extSelected && extSelected !== "__custom__" ? extSelected : null);
       } else {
         const dropdownModelVal = (document.getElementById("free-chat-model").value || "").trim();
         modelVal = customModelVal || dropdownModelVal || null;

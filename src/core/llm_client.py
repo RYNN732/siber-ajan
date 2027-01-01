@@ -50,6 +50,123 @@ FALLBACK_OPENROUTER_FREE_MODELS: tuple[dict[str, str], ...] = (
 _OR_MODELS_CACHE_LOCK = threading.Lock()
 _OR_MODELS_CACHE: dict[str, Any] = {"ts": 0.0, "models": []}
 
+DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODELS_CACHE_TTL_SECONDS = 600.0
+FALLBACK_GROQ_MODELS: tuple[dict[str, str], ...] = (
+    {"id": "llama-3.3-70b-versatile", "name": "Llama 3.3 70B Versatile"},
+    {"id": "llama-3.1-8b-instant", "name": "Llama 3.1 8B Instant"},
+    {"id": "qwen/qwen3-32b", "name": "Qwen3 32B"},
+)
+_GROQ_NON_CHAT_TOKENS: tuple[str, ...] = (
+    "whisper",
+    "tts",
+    "playai",
+    "orpheus",
+    "guard",
+    "safeguard",
+    "prompt-guard",
+)
+
+_GROQ_MODELS_CACHE_LOCK = threading.Lock()
+_GROQ_MODELS_CACHE: dict[str, Any] = {"ts": 0.0, "models": []}
+
+
+def clear_groq_models_cache() -> None:
+    """Clear the 10-minute in-memory cache of Groq models."""
+    with _GROQ_MODELS_CACHE_LOCK:
+        _GROQ_MODELS_CACHE["ts"] = 0.0
+        _GROQ_MODELS_CACHE["models"] = []
+
+
+def fetch_groq_models(
+    *,
+    api_key: str | None = None,
+    force_refresh: bool = False,
+    cache_ttl_seconds: float = DEFAULT_GROQ_MODELS_CACHE_TTL_SECONDS,
+    timeout_seconds: float = 10.0,
+    http_get: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Fetch active chat models from Groq with 10-minute TTL cache and safe fallback."""
+    now = time.monotonic()
+    if not force_refresh:
+        with _GROQ_MODELS_CACHE_LOCK:
+            cached_models = _GROQ_MODELS_CACHE.get("models") or []
+            cached_ts = float(_GROQ_MODELS_CACHE.get("ts") or 0.0)
+            if cached_models and (now - cached_ts) < cache_ttl_seconds:
+                return {
+                    "source": "groq",
+                    "cached": True,
+                    "count": len(cached_models),
+                    "models": [dict(m) for m in cached_models],
+                }
+
+    resolved_key = (
+        api_key if api_key is not None else os.getenv("GROQ_API_KEY", "")
+    ).strip()
+    getter = http_get or httpx.get
+    if resolved_key or http_get is not None:
+        try:
+            headers: dict[str, str] = {"Accept": "application/json"}
+            if resolved_key:
+                headers["Authorization"] = f"Bearer {resolved_key}"
+            resp = getter(
+                DEFAULT_GROQ_MODELS_URL,
+                headers=headers,
+                timeout=timeout_seconds,
+                follow_redirects=False,
+            )
+            status_code = int(getattr(resp, "status_code", 0) or 0)
+            if status_code < 200 or status_code >= 300:
+                raise RuntimeError(f"HTTP {status_code}")
+            payload = resp.json()
+            rows = payload.get("data") if isinstance(payload, dict) else []
+            if not isinstance(rows, list):
+                rows = []
+
+            live_models: list[dict[str, str]] = []
+            seen_ids: set[str] = set()
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("active") is False:
+                    continue
+                model_id = str(item.get("id") or "").strip()
+                if not model_id or model_id in seen_ids:
+                    continue
+                low_id = model_id.lower()
+                if any(tok in low_id for tok in _GROQ_NON_CHAT_TOKENS):
+                    continue
+                seen_ids.add(model_id)
+                owner = str(item.get("owned_by") or "").strip()
+                display = f"{model_id} ({owner})" if owner else model_id
+                live_models.append({"id": model_id, "name": display})
+
+            if live_models:
+                live_models.sort(
+                    key=lambda m: (0 if m["id"] == DEFAULT_GROQ_MODEL else 1, m["id"].lower())
+                )
+                with _GROQ_MODELS_CACHE_LOCK:
+                    _GROQ_MODELS_CACHE["ts"] = time.monotonic()
+                    _GROQ_MODELS_CACHE["models"] = [dict(m) for m in live_models]
+                return {
+                    "source": "groq",
+                    "cached": False,
+                    "count": len(live_models),
+                    "models": live_models,
+                }
+        except Exception:
+            pass
+
+    fallback = [dict(m) for m in FALLBACK_GROQ_MODELS]
+    return {
+        "source": "fallback",
+        "cached": False,
+        "count": len(fallback),
+        "models": fallback,
+    }
+
 
 def clear_openrouter_models_cache() -> None:
     """Clear the 10-minute in-memory cache of OpenRouter free models."""
@@ -260,6 +377,9 @@ class OmniRouteClient:
         openrouter_api_key: str | None = None,
         openrouter_default_model: str | None = None,
         openrouter_base_url: str | None = None,
+        groq_api_key: str | None = None,
+        groq_default_model: str | None = None,
+        groq_base_url: str | None = None,
         audit_logger: AuditLogger | None = None,
         default_max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> None:
@@ -295,6 +415,19 @@ class OmniRouteClient:
             openrouter_base_url
             or os.getenv("OPENROUTER_BASE_URL", DEFAULT_OPENROUTER_BASE_URL)
         ).strip() or DEFAULT_OPENROUTER_BASE_URL
+        self.groq_api_key = (
+            groq_api_key
+            if groq_api_key is not None
+            else os.getenv("GROQ_API_KEY", "")
+        ).strip()
+        self.groq_default_model = (
+            groq_default_model
+            or os.getenv("GROQ_DEFAULT_MODEL", DEFAULT_GROQ_MODEL)
+        ).strip() or DEFAULT_GROQ_MODEL
+        self.groq_base_url = (
+            groq_base_url
+            or os.getenv("GROQ_BASE_URL", DEFAULT_GROQ_BASE_URL)
+        ).strip() or DEFAULT_GROQ_BASE_URL
         self.fallback_models: list[str] = (
             _parse_fallback_models(fallback_models)
             if fallback_models is not None
@@ -363,6 +496,16 @@ class OmniRouteClient:
             if self.openrouter_api_key
             else None
         )
+        self.groq_client: Any = (
+            OpenAI(
+                base_url=self.groq_base_url,
+                api_key=self.groq_api_key,
+                timeout=self.http_timeout,
+                max_retries=0,
+            )
+            if self.groq_api_key
+            else None
+        )
 
     @property
     def gemini_configured(self) -> bool:
@@ -371,6 +514,10 @@ class OmniRouteClient:
     @property
     def openrouter_configured(self) -> bool:
         return bool(self.openrouter_api_key and self.openrouter_client is not None)
+
+    @property
+    def groq_configured(self) -> bool:
+        return bool(self.groq_api_key and self.groq_client is not None)
 
     @staticmethod
     def _build_user_content(
@@ -499,6 +646,48 @@ class OmniRouteClient:
                         "provider": "openrouter",
                         "model": target_or_model,
                         "tier": tier or "openrouter",
+                        "fallback_used": False,
+                        "attempted_models": self.last_attempted_models,
+                        "prompt_tokens": self.last_usage["prompt_tokens"],
+                        "completion_tokens": self.last_usage["completion_tokens"],
+                        "total_tokens": self.last_usage["total_tokens"],
+                    },
+                )
+            content = response.choices[0].message.content
+            return content or ""
+
+        if norm_provider == "groq":
+            if not self.groq_configured:
+                raise ValueError("GROQ_API_KEY .env dosyasında tanımlı değil.")
+            raw_groq_model = str(model or "").strip() or self.groq_default_model
+            if raw_groq_model.lower().startswith("groq/"):
+                raw_groq_model = raw_groq_model[len("groq/") :].strip()
+            target_groq_model = raw_groq_model or self.groq_default_model
+
+            self.last_attempted_models = [target_groq_model]
+            self.last_fallback_used = False
+
+            # Send ONLY minimal Groq-compatible fields (model, messages, optional temperature)
+            groq_payload: dict[str, Any] = {
+                "model": target_groq_model,
+                "messages": messages,
+            }
+            if "temperature" in kwargs and kwargs["temperature"] is not None:
+                groq_payload["temperature"] = kwargs["temperature"]
+
+            response = self.groq_client.chat.completions.create(**groq_payload)
+            self.last_model = target_groq_model
+            self.last_usage = _extract_token_usage(response)
+            if self.audit_logger is not None:
+                self.audit_logger.log_event(
+                    agent_name=agent_name,
+                    action="llm_chat",
+                    target=target,
+                    status="COMPLETED",
+                    details={
+                        "provider": "groq",
+                        "model": target_groq_model,
+                        "tier": tier or "groq",
                         "fallback_used": False,
                         "attempted_models": self.last_attempted_models,
                         "prompt_tokens": self.last_usage["prompt_tokens"],

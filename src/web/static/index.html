@@ -1464,6 +1464,7 @@
             <option value="mistralai/mistral-small-3.1-24b-instruct:free">Mistral Small 3.1 24B Instruct (Free)</option>
             <option value="__custom__">Özel OpenRouter Model ID...</option>
           </select>
+          <button class="btn-secondary" id="refreshOpenRouterModelsBtn" type="button" style="display:none;" title="Canlı OpenRouter ücretsiz modellerini yenile">Yenile</button>
           <select id="free-chat-model" style="min-width:220px;" title="Model Seçici">
             <option value="">Varsayılan Model (Yükleniyor...)</option>
           </select>
@@ -4040,12 +4041,64 @@
 
     const freeChatProviderEl = document.getElementById("freeChatProvider");
     const freeChatOrModelEl = document.getElementById("freeChatModel");
+    const refreshOrModelsBtnEl = document.getElementById("refreshOpenRouterModelsBtn");
+    let openRouterModelsLoaded = false;
+
+    async function loadOpenRouterFreeModels(forceRefresh = false) {
+      if (!freeChatOrModelEl) return;
+      if (refreshOrModelsBtnEl) {
+        refreshOrModelsBtnEl.disabled = true;
+        refreshOrModelsBtnEl.textContent = "Yükleniyor...";
+      }
+      const prevVal = freeChatOrModelEl.value;
+      try {
+        const url = forceRefresh
+          ? "/api/openrouter/free-models?refresh=true"
+          : "/api/openrouter/free-models";
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = await res.json();
+        const models = Array.isArray(data.models) ? data.models : [];
+        if (models.length === 0) return;
+
+        freeChatOrModelEl.innerHTML = "";
+        for (const item of models) {
+          if (!item || !item.id || String(item.id).toLowerCase() === "openrouter/free") continue;
+          const opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = item.name && item.name !== item.id
+            ? `${item.name} (${item.id})`
+            : item.id;
+          freeChatOrModelEl.appendChild(opt);
+        }
+        const customOpt = document.createElement("option");
+        customOpt.value = "__custom__";
+        customOpt.textContent = "Özel OpenRouter Model ID...";
+        freeChatOrModelEl.appendChild(customOpt);
+
+        if (prevVal && Array.from(freeChatOrModelEl.options).some((o) => o.value === prevVal)) {
+          freeChatOrModelEl.value = prevVal;
+        } else if (freeChatOrModelEl.options.length > 0) {
+          freeChatOrModelEl.selectedIndex = 0;
+        }
+        openRouterModelsLoaded = true;
+      } catch (_) {
+        // Keep built-in fallback options on error
+      } finally {
+        if (refreshOrModelsBtnEl) {
+          refreshOrModelsBtnEl.disabled = false;
+          refreshOrModelsBtnEl.textContent = "Yenile";
+        }
+      }
+    }
+
     function syncFreeChatProviderUi() {
       const isOpenRouter = freeChatProviderEl && freeChatProviderEl.value === "openrouter";
       const defaultModelEl = document.getElementById("free-chat-model");
       const refreshBtnEl = document.getElementById("free-refresh-models-btn");
       const customInputEl = document.getElementById("free-chat-custom-model");
       if (freeChatOrModelEl) freeChatOrModelEl.style.display = isOpenRouter ? "" : "none";
+      if (refreshOrModelsBtnEl) refreshOrModelsBtnEl.style.display = isOpenRouter ? "" : "none";
       if (defaultModelEl) defaultModelEl.style.display = isOpenRouter ? "none" : "";
       if (refreshBtnEl) refreshBtnEl.style.display = isOpenRouter ? "none" : "";
       if (customInputEl) {
@@ -4053,10 +4106,16 @@
           ? "Özel OpenRouter Model ID (İsteğe Bağlı)"
           : "Özel Model ID (İsteğe Bağlı)";
       }
+      if (isOpenRouter && !openRouterModelsLoaded) {
+        loadOpenRouterFreeModels(false);
+      }
     }
     if (freeChatProviderEl) {
       freeChatProviderEl.addEventListener("change", syncFreeChatProviderUi);
       syncFreeChatProviderUi();
+    }
+    if (refreshOrModelsBtnEl) {
+      refreshOrModelsBtnEl.addEventListener("click", () => loadOpenRouterFreeModels(true));
     }
 
     async function submitFreeChatMessage() {

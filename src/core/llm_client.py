@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Literal
+import threading
+import time
+from typing import Any, Callable, Literal
 
 from dotenv import load_dotenv
 import httpx
@@ -23,11 +25,127 @@ DEFAULT_GEMINI_VISION_FALLBACKS: tuple[str, ...] = (
     "gemini-flash-latest",
 )
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 DEFAULT_OPENROUTER_MODEL = "cognitivecomputations/dolphin-mistral-24b-venice-edition:free"
+DEFAULT_OPENROUTER_MODELS_CACHE_TTL_SECONDS = 600.0
 DEFAULT_OPENROUTER_HEADERS: dict[str, str] = {
     "HTTP-Referer": "http://127.0.0.1:8000",
     "X-Title": "Siber Ajan",
 }
+FALLBACK_OPENROUTER_FREE_MODELS: tuple[dict[str, str], ...] = (
+    {
+        "id": "cognitivecomputations/dolphin-mistral-24b-venice-edition:free",
+        "name": "Dolphin Mistral 24B Venice (Free)",
+    },
+    {
+        "id": "deepseek/deepseek-chat-v3-0324:free",
+        "name": "DeepSeek Chat v3 0324 (Free)",
+    },
+    {
+        "id": "mistralai/mistral-small-3.1-24b-instruct:free",
+        "name": "Mistral Small 3.1 24B Instruct (Free)",
+    },
+)
+
+_OR_MODELS_CACHE_LOCK = threading.Lock()
+_OR_MODELS_CACHE: dict[str, Any] = {"ts": 0.0, "models": []}
+
+
+def clear_openrouter_models_cache() -> None:
+    """Clear the 10-minute in-memory cache of OpenRouter free models."""
+    with _OR_MODELS_CACHE_LOCK:
+        _OR_MODELS_CACHE["ts"] = 0.0
+        _OR_MODELS_CACHE["models"] = []
+
+
+def _is_zero_price(value: Any) -> bool:
+    if value is None:
+        return False
+    raw = str(value).strip()
+    if not raw:
+        return False
+    try:
+        return float(raw) == 0.0
+    except ValueError:
+        return False
+
+
+def fetch_openrouter_free_models(
+    *,
+    force_refresh: bool = False,
+    cache_ttl_seconds: float = DEFAULT_OPENROUTER_MODELS_CACHE_TTL_SECONDS,
+    timeout_seconds: float = 10.0,
+    http_get: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Fetch active `:free` models (prompt=0 & completion=0) from OpenRouter with 10-min TTL cache."""
+    now = time.monotonic()
+    if not force_refresh:
+        with _OR_MODELS_CACHE_LOCK:
+            cached_models = _OR_MODELS_CACHE.get("models") or []
+            cached_ts = float(_OR_MODELS_CACHE.get("ts") or 0.0)
+            if cached_models and (now - cached_ts) < cache_ttl_seconds:
+                return {
+                    "source": "openrouter",
+                    "cached": True,
+                    "count": len(cached_models),
+                    "models": [dict(m) for m in cached_models],
+                }
+
+    getter = http_get or httpx.get
+    try:
+        resp = getter(
+            DEFAULT_OPENROUTER_MODELS_URL,
+            headers=dict(DEFAULT_OPENROUTER_HEADERS),
+            timeout=timeout_seconds,
+            follow_redirects=False,
+        )
+        status_code = int(getattr(resp, "status_code", 0) or 0)
+        if status_code < 200 or status_code >= 300:
+            raise RuntimeError(f"HTTP {status_code}")
+        payload = resp.json()
+        rows = payload.get("data") if isinstance(payload, dict) else []
+        if not isinstance(rows, list):
+            rows = []
+
+        live_models: list[dict[str, str]] = []
+        seen_ids: set[str] = set()
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            model_id = str(item.get("id") or "").strip()
+            if not model_id or not model_id.endswith(":free"):
+                continue
+            if model_id.lower() == "openrouter/free":
+                continue
+            pricing = item.get("pricing") if isinstance(item.get("pricing"), dict) else {}
+            if not (_is_zero_price(pricing.get("prompt")) and _is_zero_price(pricing.get("completion"))):
+                continue
+            if model_id in seen_ids:
+                continue
+            seen_ids.add(model_id)
+            display_name = str(item.get("name") or model_id).strip() or model_id
+            live_models.append({"id": model_id, "name": display_name})
+
+        if live_models:
+            with _OR_MODELS_CACHE_LOCK:
+                _OR_MODELS_CACHE["ts"] = time.monotonic()
+                _OR_MODELS_CACHE["models"] = [dict(m) for m in live_models]
+            return {
+                "source": "openrouter",
+                "cached": False,
+                "count": len(live_models),
+                "models": live_models,
+            }
+    except Exception:
+        pass
+
+    fallback = [dict(m) for m in FALLBACK_OPENROUTER_FREE_MODELS]
+    return {
+        "source": "fallback",
+        "cached": False,
+        "count": len(fallback),
+        "models": fallback,
+    }
 
 
 def is_timeout_error(exc: BaseException) -> bool:
@@ -354,18 +472,21 @@ class OmniRouteClient:
 
             self.last_attempted_models = [target_or_model]
             self.last_fallback_used = False
-            or_kwargs = dict(kwargs)
             merged_headers = dict(DEFAULT_OPENROUTER_HEADERS)
-            if isinstance(or_kwargs.get("extra_headers"), dict):
-                merged_headers.update(or_kwargs["extra_headers"])
-            or_kwargs["extra_headers"] = merged_headers
+            if isinstance(kwargs.get("extra_headers"), dict):
+                merged_headers.update(kwargs["extra_headers"])
 
-            response = self.openrouter_client.chat.completions.create(
-                model=target_or_model,
-                messages=messages,
-                max_tokens=resolved_max_tokens,
-                **or_kwargs,
-            )
+            # Send ONLY minimal OpenRouter-compatible fields (model, messages, optional temperature)
+            # Never forward tools, tool_choice, response_format, or extra params that :free endpoints reject.
+            create_payload: dict[str, Any] = {
+                "model": target_or_model,
+                "messages": messages,
+                "extra_headers": merged_headers,
+            }
+            if "temperature" in kwargs and kwargs["temperature"] is not None:
+                create_payload["temperature"] = kwargs["temperature"]
+
+            response = self.openrouter_client.chat.completions.create(**create_payload)
             self.last_model = target_or_model
             self.last_usage = _extract_token_usage(response)
             if self.audit_logger is not None:

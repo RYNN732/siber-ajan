@@ -56,7 +56,11 @@ from src.core.knowledge_manager import (
     KnowledgeBaseError,
     KnowledgeManager,
 )
-from src.core.llm_client import OmniRouteClient, is_timeout_error
+from src.core.llm_client import (
+    OmniRouteClient,
+    fetch_openrouter_free_models,
+    is_timeout_error,
+)
 from src.core.memory import KnowledgeBase
 from src.core.notifier import WebhookNotifier
 from src.core.policy import PolicyGate, SuppressionStore
@@ -2405,6 +2409,13 @@ def create_app(
         client = llm_client or OmniRouteClient(audit_logger=audit_logger)
         return list_available_models(client)
 
+    @application.get("/api/openrouter/free-models")
+    def get_openrouter_free_models(
+        refresh: bool = Query(default=False, description="Bypass 10-minute cache when true."),
+    ) -> dict[str, Any]:
+        """Fetch live zero-cost `:free` models from OpenRouter with 10-minute TTL cache."""
+        return fetch_openrouter_free_models(force_refresh=refresh)
+
     @application.post("/api/chat/free")
     async def free_chat_message(raw_request: Request) -> dict[str, Any]:
         """Independent multi-turn general chat supporting JSON + attachments or multipart/form-data."""
@@ -2474,13 +2485,43 @@ def create_app(
                     status_code=504,
                     detail="LLM yanıt süresi aşıldı (zaman aşımı). Lütfen tekrar deneyin veya daha hızlı bir model seçin.",
                 ) from exc
+            upstream_status = getattr(exc, "status_code", None)
             audit_logger.log_event(
                 agent_name="free_chat",
                 action="free_chat_turn",
                 target=f"free_chat:{request.session_id}",
                 status="FAILED",
-                details={"error_type": type(exc).__name__},
+                details={
+                    "provider": request.provider,
+                    "error_type": type(exc).__name__,
+                    "upstream_status": upstream_status if isinstance(upstream_status, int) else None,
+                },
             )
+            if request.provider == "openrouter":
+                raw_msg = ""
+                body_attr = getattr(exc, "body", None)
+                if isinstance(body_attr, dict):
+                    err_obj = body_attr.get("error")
+                    if isinstance(err_obj, dict) and err_obj.get("message"):
+                        raw_msg = str(err_obj.get("message"))
+                    elif body_attr.get("message"):
+                        raw_msg = str(body_attr.get("message"))
+                if not raw_msg:
+                    raw_msg = str(getattr(exc, "message", "") or exc or "")
+                safe_msg = SecurityGuard().redact_secrets(raw_msg).strip()[:400]
+                if isinstance(upstream_status, int) and 400 <= upstream_status <= 599:
+                    detail_text = (
+                        f"OpenRouter HTTP {upstream_status}: {safe_msg}"
+                        if safe_msg
+                        else f"OpenRouter HTTP {upstream_status} hatası."
+                    )
+                    raise HTTPException(status_code=upstream_status, detail=detail_text) from exc
+                detail_text = (
+                    f"OpenRouter hatası ({type(exc).__name__}): {safe_msg}"
+                    if safe_msg
+                    else "OpenRouter sunucusundan yanıt alınamadı."
+                )
+                raise HTTPException(status_code=502, detail=detail_text) from exc
             raise HTTPException(
                 status_code=502,
                 detail="LLM sunucusundan yanıt alınamadı. Lütfen model veya bağlantıyı kontrol edin.",

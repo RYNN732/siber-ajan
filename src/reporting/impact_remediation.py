@@ -263,48 +263,284 @@ _CATEGORY_PLAYBOOKS: dict[str, dict[str, Any]] = {
             ],
         },
     },
-    "misconfig": {
-        "title": "Güvenlik Yapılandırma Hatası / Aşırı Yetki",
+    "csrf": {
+        "title": "Siteler Arası İstek Sahteciliği (CSRF / Anti-CSRF Eksikliği)",
         "threat_scenario": (
-            "Hata ayıklama modunun açık bırakılması, root/ayrıcalıklı konteyner çalıştırılması, "
-            "geniş CORS/IAM izinleri veya eksik güvenlik başlıkları saldırı yüzeyini genişleterek "
-            "bilgi sızıntısına veya yatay/dikey yetki genişlemesine zemin hazırlar."
+            "Durum değiştiren form veya API uç noktaları benzersiz bir Anti-CSRF belirteci ile "
+            "korunmadığında, oturum açmış kullanıcı başka bir sitedeki zararlı bir sayfayı ziyaret "
+            "ettiğinde tarayıcısı oturum çerezleriyle birlikte yetkisiz istek gönderebilir."
         ),
         "data_and_access_impact": {
-            "readable_data": "Sistem yapılandırması, yığın izleri (stack trace), servis sürümleri ve erişim politikaları.",
-            "modifiable_assets": "Konteyner/bulut kaynakları ve servis çalışma parametreleri.",
-            "affected_privilege_scope": "Yanlış yapılandırılmış servis, konteyner veya bulut IAM rolü kapsamı.",
-            "cia_impact": {"confidentiality": "MEDIUM", "integrity": "MEDIUM", "availability": "MEDIUM"},
+            "readable_data": "Doğrudan veri okuma sınırlıdır ancak oturum bağlamında hassas aksiyonlar tetiklenebilir.",
+            "modifiable_assets": "Kullanıcı hesap ayarları, şifre/e-posta değişikliği, form gönderimleri ve yetkili işlemler.",
+            "affected_privilege_scope": "Oturumu açık olan kullanıcının (özellikle yönetici hesaplarının) uygulama yetkileri.",
+            "cia_impact": {"confidentiality": "LOW", "integrity": "HIGH", "availability": "LOW"},
         },
         "remediation_plan": {
             "steps": [
-                "Üretim ortamında hata ayıklama (debug) modunu kapatın ve servisleri yalnızca gerekli arayüze (127.0.0.1) bağlayın.",
-                "Konteyner ve bulut rollerinde en az ayrıcalık ilkesini (non-root USER, cap_drop: ALL, kısıtlı IAM/CORS) uygulayın.",
-                "Güvenlik başlıklarını (X-Frame-Options, X-Content-Type-Options, Referrer-Policy) tüm yanıtlarda zorunlu kılın.",
+                "Durum değiştiren tüm POST/PUT/DELETE formlarına oturum bazlı kriptografik Anti-CSRF token (Synchronizer Token Pattern) ekleyin ve sunucu tarafında doğrulayın.",
+                "Oturum çerezlerinde SameSite=Strict (veya uyumluluk gerekiyorsa SameSite=Lax), HttpOnly ve Secure bayraklarını etkinleştirin.",
+                "Hassas uç noktalarda Origin ve Referer başlıklarının kendi domaininizle eşleştiğini doğrulayın.",
             ],
             "secure_code_example": (
-                "# Sertleştirilmiş konteyner ve uygulama örneği\n"
+                "# Güvenli Anti-CSRF doğrulama + SameSite çerez örneği\n"
+                "response.set_cookie('session_id', token, httponly=True, secure=True, samesite='Strict')\n"
+                "# Form: <input type='hidden' name='csrf_token' value='{{ csrf_token }}'>\n"
+                "# Sunucu: hmac.compare_digest(form_token, session['csrf_token'])"
+            ),
+            "verification_checklist": [
+                "CSRF token olmadan veya geçersiz token ile gönderilen POST isteğinin HTTP 403 döndüğünü doğrulayın.",
+                "Set-Cookie başlığında SameSite=Strict/Lax bulunduğunu kontrol edin.",
+            ],
+        },
+    },
+    "csp_header": {
+        "title": "Eksik veya Zayıf Content-Security-Policy (CSP) Başlığı",
+        "threat_scenario": (
+            "Content-Security-Policy başlığı tanımlanmadığında veya 'unsafe-inline'/'*' içerdiğinde, "
+            "tarayıcı sayfa içinde yüklenen yetkisiz betikleri, harici kaynakları veya veri enjeksiyonlarını "
+            "engelleyemez ve XSS etki alanı genişler."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Tarayıcı DOM içeriği ve istemci tarafındaki oturum/uygulama verileri.",
+            "modifiable_assets": "Kullanıcı arayüzü davranışı ve istemci tarafı kaynak yükleme güvenliği.",
+            "affected_privilege_scope": "Uygulamayı kullanan tüm istemci tarayıcı oturumları.",
+            "cia_impact": {"confidentiality": "MEDIUM", "integrity": "MEDIUM", "availability": "LOW"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Tüm HTML yanıtlarına sıkı bir Content-Security-Policy (CSP) başlığı ekleyin.",
+                "'unsafe-inline' ve 'unsafe-eval' direktiflerini kaldırıp nonce veya SHA-256 hash tabanlı betik izinleri kullanın.",
+                "object-src 'none', base-uri 'self' ve frame-ancestors 'none' direktifleriyle derinlemesine savunma sağlayın.",
+            ],
+            "secure_code_example": (
+                "# Güvenli HTTP CSP başlığı örneği (Nginx / FastAPI Middleware)\n"
+                "Content-Security-Policy: default-src 'self'; script-src 'self'; "
+                "style-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
+            ),
+            "verification_checklist": [
+                "HTTP yanıt başlıklarında Content-Security-Policy başlığının mevcut ve 'unsafe-inline' içermediğini doğrulayın.",
+            ],
+        },
+    },
+    "clickjacking": {
+        "title": "Clickjacking Koruması Eksikliği (X-Frame-Options / frame-ancestors)",
+        "threat_scenario": (
+            "Sayfa harici bir site tarafından görünmez bir <iframe> içine yerleştirilebildiğinde, "
+            "kullanıcı farkında olmadan uygulama içindeki kritik butonlara tıklamaya yönlendirilebilir."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Doğrudan veri okuma yoktur; kullanıcı etkileşimi suistimal edilir.",
+            "modifiable_assets": "Kullanıcı adına tetiklenen tek tıkla uygulama aksiyonları ve ayar değişiklikleri.",
+            "affected_privilege_scope": "Oturum açmış istemci kullanıcısının arayüz yetkileri.",
+            "cia_impact": {"confidentiality": "LOW", "integrity": "MEDIUM", "availability": "LOW"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Tüm HTTP yanıtlarına 'X-Frame-Options: DENY' (veya kendi içi gömme gerekiyorsa SAMEORIGIN) başlığı ekleyin.",
+                "Modern tarayıcılar için 'Content-Security-Policy: frame-ancestors \"none\"' direktifini tanımlayın.",
+            ],
+            "secure_code_example": (
+                "# Clickjacking savunma başlıkları\n"
+                "X-Frame-Options: DENY\n"
+                "Content-Security-Policy: frame-ancestors 'none'"
+            ),
+            "verification_checklist": [
+                "Yanıt başlıklarında hem X-Frame-Options hem CSP frame-ancestors bulunduğunu kontrol edin.",
+            ],
+        },
+    },
+    "mixed_content": {
+        "title": "Karma İçerik (Mixed Content — HTTPS İçinde HTTP Kaynak)",
+        "threat_scenario": (
+            "HTTPS ile sunulan bir sayfa şifresiz HTTP üzerinden betik, stil veya görsel yüklediğinde, "
+            "ağ yolundaki bir aktör bu kaynakları değiştirerek sayfa bütünlüğünü bozabilir veya "
+            "kullanıcı trafiğini izleyebilir."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Şifresiz HTTP alt isteklerindeki başlıklar, çerezler ve referer bilgileri.",
+            "modifiable_assets": "HTTP üzerinden yüklenen harici betik/stil dosyaları ve istemci görünümü.",
+            "affected_privilege_scope": "İstemci tarayıcı oturumu ve aktarım katmanı güvenliği.",
+            "cia_impact": {"confidentiality": "MEDIUM", "integrity": "MEDIUM", "availability": "LOW"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Sayfa içindeki tüm harici/dahili kaynak URL'lerini (script, img, link, form action) HTTPS olarak güncelleyin.",
+                "Strict-Transport-Security (HSTS) ve 'Content-Security-Policy: upgrade-insecure-requests' başlıklarını etkinleştirin.",
+                "HTTP (80) trafiğini kalıcı 301 yönlendirmesiyle HTTPS'e (443) zorlayın.",
+            ],
+            "secure_code_example": (
+                "# HTTPS zorlama başlıkları\n"
+                "Strict-Transport-Security: max-age=31536000; includeSubDomains\n"
+                "Content-Security-Policy: upgrade-insecure-requests"
+            ),
+            "verification_checklist": [
+                "Tarayıcı Geliştirici Araçları (Console/Network) üzerinde sıfır HTTP alt isteği kaldığını doğrulayın.",
+            ],
+        },
+    },
+    "sri_integrity": {
+        "title": "Subresource Integrity (SRI) Eksikliği",
+        "threat_scenario": (
+            "Üçüncü taraf CDN'den yüklenen JavaScript veya CSS dosyalarında kriptografik integrity "
+            "özniteliği bulunmadığında, CDN hesabının ele geçirilmesi durumunda istemcilere kötü amaçlı "
+            "kod dağıtılabilir."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Tarayıcı DOM içeriği, form girdileri ve istemci tarafı uygulama verileri.",
+            "modifiable_assets": "İstemci tarafında yürütülen uygulama kodunun bütünlüğü.",
+            "affected_privilege_scope": "Harici kaynağı yükleyen tüm kullanıcı tarayıcı oturumları.",
+            "cia_impact": {"confidentiality": "MEDIUM", "integrity": "HIGH", "availability": "LOW"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Tüm harici <script> ve <link> etiketlerine SHA-384 integrity özniteliği ve crossorigin='anonymous' ekleyin.",
+                "Mümkünse kritik kütüphaneleri üçüncü taraf CDN yerine kendi uygulamanızdan (self-hosted) sunun.",
+            ],
+            "secure_code_example": (
+                '<!-- Güvenli SRI özniteliği örneği -->\n'
+                '<script src="https://cdn.example.org/lib.min.js"\n'
+                '        integrity="sha384-BASE64_SHA384_DIGEST"\n'
+                '        crossorigin="anonymous"></script>'
+            ),
+            "verification_checklist": [
+                "Harici her <script>/<link> etiketinde geçerli sha384/sha512 integrity değeri olduğunu doğrulayın.",
+            ],
+        },
+    },
+    "cookie_security": {
+        "title": "Güvensiz Çerez Bayrakları (HttpOnly / Secure / SameSite Eksikliği)",
+        "threat_scenario": (
+            "Oturum çerezleri HttpOnly, Secure veya SameSite bayrakları olmadan gönderildiğinde, "
+            "istemci betikleri veya şifresiz/siteler arası istekler aracılığıyla oturum belirtecinin "
+            "ele geçirilmesi riski artar."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Oturum kimliği (Session ID) ve kimlik doğrulama çerez değerleri.",
+            "modifiable_assets": "Kullanıcı oturum bütünlüğü ve hesap erişim kontrolü.",
+            "affected_privilege_scope": "Oturum çerezinin temsil ettiği kullanıcı veya yönetici hesabı.",
+            "cia_impact": {"confidentiality": "MEDIUM", "integrity": "MEDIUM", "availability": "LOW"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Tüm kimlik doğrulama ve oturum çerezlerine HttpOnly, Secure ve SameSite=Strict (veya Lax) bayraklarını ekleyin.",
+                "Çerez kapsamını yalnızca gerekli Path ve Domain değerleriyle sınırlandırın.",
+            ],
+            "secure_code_example": (
+                "# Güvenli Set-Cookie örneği\n"
+                "Set-Cookie: session_id=<token>; Path=/; HttpOnly; Secure; SameSite=Strict"
+            ),
+            "verification_checklist": [
+                "Giriş yanıtındaki Set-Cookie başlığında HttpOnly, Secure ve SameSite bayraklarının bulunduğunu kontrol edin.",
+            ],
+        },
+    },
+    "cors_misconfig": {
+        "title": "Aşırı Geniş CORS Yapılandırması (Access-Control-Allow-Origin)",
+        "threat_scenario": (
+            "CORS politikası wildcard ('*') veya doğrulanmamış Origin yansıtmasıyla tanımlandığında, "
+            "harici kaynaklardaki sayfalar tarayıcı üzerinden uygulama API yanıtlarına yetkisiz erişim "
+            "sağlayabilir."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Tarayıcı üzerinden erişilen API yanıtları ve oturum korumalı JSON verileri.",
+            "modifiable_assets": "API uç noktaları üzerinden yetkili veri değişiklikleri.",
+            "affected_privilege_scope": "CORS politikasının uygulandığı API uç noktaları ve kullanıcı oturumları.",
+            "cia_impact": {"confidentiality": "MEDIUM", "integrity": "MEDIUM", "availability": "LOW"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Access-Control-Allow-Origin değerini yalnızca açıkça izin verilen güvenilir domain listesiyle sınırlayın.",
+                "Access-Control-Allow-Credentials: true kullanırken asla wildcard veya dinamik Origin yansıtması yapmayın.",
+            ],
+            "secure_code_example": (
+                "# Güvenli CORS beyaz listesi örneği (FastAPI)\n"
+                "ALLOWED_ORIGINS = ['https://app.example.org']\n"
+                "app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=['GET', 'POST'])"
+            ),
+            "verification_checklist": [
+                "İzinli olmayan bir Origin başlığı gönderildiğinde Access-Control-Allow-Origin dönmediğini doğrulayın.",
+            ],
+        },
+    },
+    "container_hardening": {
+        "title": "Konteyner / Altyapı Sertleştirme Eksikliği",
+        "threat_scenario": (
+            "Konteynerin root kullanıcıyla, privileged modda veya host ağı/docker.sock erişimiyle "
+            "çalıştırılması, uygulama düzeyindeki bir zafiyetin ana makine (host) ortamına sıçrama "
+            "riskini artırır."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Ana makine dosya sistemi, diğer konteynerlerin gizli verileri ve ortam değişkenleri.",
+            "modifiable_assets": "Konteyner çalışma zamanı, Docker daemon ve ana makine kaynakları.",
+            "affected_privilege_scope": "Konteyner çalışma zamanı ve ana makine (host) ayrıcalık düzeyi.",
+            "cia_impact": {"confidentiality": "HIGH", "integrity": "HIGH", "availability": "HIGH"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Dockerfile içinde ayrıcalıksız sistem kullanıcısı oluşturup USER appuser ile çalıştırın.",
+                "Compose/Kubernetes üzerinde privileged: false, cap_drop: [ALL], no-new-privileges:true ve read_only: true uygulayın.",
+            ],
+            "secure_code_example": (
+                "# Sertleştirilmiş konteyner tanımı\n"
                 "# Dockerfile: USER appuser\n"
-                "# FastAPI / Flask: debug=False, host='127.0.0.1'"
+                "# docker-compose.yml: security_opt: ['no-new-privileges:true'], cap_drop: ['ALL']"
             ),
             "verification_checklist": [
                 "ConfigHardeningAuditor ve CloudContainerAuditor taramalarının 0 High/Medium bulgu verdiğini doğrulayın.",
             ],
         },
     },
+    "misconfig": {
+        "title": "Genel Güvenlik Yapılandırma Eksikliği",
+        "threat_scenario": (
+            "Varsayılan veya aşırı geniş güvenlik ayarları (hata ayıklama modu, eksik HTTP güvenlik "
+            "başlıkları, sürüm bilgisi sızıntısı veya geniş erişim politikaları) saldırı yüzeyini "
+            "genişleterek bilgi sızıntısı ve kötüye kullanım riskini artırır."
+        ),
+        "data_and_access_impact": {
+            "readable_data": "Sunucu/uygulama sürüm bilgileri, yapılandırma detayları ve hata çıktıları.",
+            "modifiable_assets": "Yanlış yapılandırılmış servis parametreleri ve uygulama davranışları.",
+            "affected_privilege_scope": "Etkilenen web uygulaması, API veya servis katmanı.",
+            "cia_impact": {"confidentiality": "MEDIUM", "integrity": "LOW", "availability": "LOW"},
+        },
+        "remediation_plan": {
+            "steps": [
+                "Üretim ortamında hata ayıklama (debug) modunu ve ayrıntılı hata/sürüm başlıklarını (Server, X-Powered-By) kapatın.",
+                "Tüm HTTP yanıtlarına standart güvenlik başlıklarını (X-Content-Type-Options: nosniff, Referrer-Policy: no-referrer, Permissions-Policy) ekleyin.",
+                "İlgili bileşenin yapılandırmasını en az ayrıcalık (least privilege) ilkesine göre gözden geçirin.",
+            ],
+            "secure_code_example": (
+                "# Genel HTTP güvenlik başlıkları ve üretim modu örneği\n"
+                "X-Content-Type-Options: nosniff\n"
+                "Referrer-Policy: no-referrer\n"
+                "Permissions-Policy: geolocation=(), microphone=(), camera=()"
+            ),
+            "verification_checklist": [
+                "Güncelleme sonrası güvenlik taramasında ilgili yapılandırma uyarısının kapandığını doğrulayın.",
+            ],
+        },
+    },
 }
 
 _CATEGORY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"SQLI|SQL[-_ ]?INJECT|\bCWE-89\b", re.IGNORECASE), "sqli"),
-    (re.compile(r"XSS|INNERHTML|DANGEROUSLYSETINNERHTML|\bCWE-79\b", re.IGNORECASE), "xss"),
+    (re.compile(r"SQLI|SQL[-_ ]?INJECT|\bCWE-89\b|\bZAP-40018\b", re.IGNORECASE), "sqli"),
+    (re.compile(r"XSS|INNERHTML|DANGEROUSLYSETINNERHTML|\bCWE-79\b|\bZAP-40012\b|\bZAP-40014\b", re.IGNORECASE), "xss"),
+    (re.compile(r"CSRF|ANTI[-_ ]?CSRF|CROSS[-_ ]?SITE[-_ ]?REQUEST|\bCWE-352\b|\bZAP-10202\b", re.IGNORECASE), "csrf"),
+    (re.compile(r"CLICKJACK|X[-_ ]?FRAME[-_ ]?OPTIONS|FRAME[-_ ]?ANCESTORS|\bCWE-1021\b|\bZAP-10020\b", re.IGNORECASE), "clickjacking"),
+    (re.compile(r"SUB[-_ ]?RESOURCE[-_ ]?INTEGRITY|\bSRI\b|\bCWE-345\b|\bCWE-353\b|\bCWE-829\b|\bZAP-90003\b", re.IGNORECASE), "sri_integrity"),
+    (re.compile(r"MIXED[-_ ]?CONTENT|CLEARTEXT|\bCWE-311\b|\bCWE-319\b|\bZAP-10040\b", re.IGNORECASE), "mixed_content"),
+    (re.compile(r"CONTENT[-_ ]?SECURITY[-_ ]?POLICY|\bCSP\b|\bCWE-693\b|\bZAP-10038\b|\bZAP-10055\b", re.IGNORECASE), "csp_header"),
+    (re.compile(r"COOKIE|HTTPONLY|SAMESITE|\bCWE-614\b|\bCWE-1004\b|\bCWE-1275\b|\bZAP-10010\b|\bZAP-10011\b|\bZAP-10054\b", re.IGNORECASE), "cookie_security"),
+    (re.compile(r"\bCORS\b|ACCESS[-_ ]?CONTROL[-_ ]?ALLOW[-_ ]?ORIGIN|\bCWE-942\b", re.IGNORECASE), "cors_misconfig"),
     (
         re.compile(
-            r"CMD[-_ ]?INJECT|COMMAND[-_ ]?INJECT|POPEN|EXEC|EVAL|SHELL|PROCESS[-_ ]?START|NEW[-_ ]?FUNCTION|\bCWE-78\b|\bCWE-95\b",
+            r"CMD[-_ ]?INJECT|COMMAND[-_ ]?INJECT|(?<![A-Za-z])(?:POPEN|EXEC|EVAL|SHELL)(?![A-Za-z])|PROCESS[-_ ]?START|NEW[-_ ]?FUNCTION|\bCWE-78\b|\bCWE-95\b",
             re.IGNORECASE,
         ),
         "cmd_injection",
     ),
-    (re.compile(r"LFI|RFI|TRAVERSAL|\bCWE-22\b|\bCWE-98\b", re.IGNORECASE), "lfi_traversal"),
+    (re.compile(r"(?<![A-Za-z])(?:LFI|RFI)(?![A-Za-z])|TRAVERSAL|\bCWE-22\b|\bCWE-98\b", re.IGNORECASE), "lfi_traversal"),
     (
         re.compile(
             r"SECRET|HARDCODED|API[-_ ]?KEY|PASSWORD|TOKEN|CREDENTIAL|CONN[-_ ]?STR|PRIVATE[-_ ]?KEY|\bCWE-798\b",
@@ -315,6 +551,13 @@ _CATEGORY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"SCA-|DEPS?-|VULN[-_ ]?PKG|KNOWN[-_ ]?VULNERABLE|UNPINNED|OUTDATED|CVE-|\bCWE-1104\b", re.IGNORECASE), "sca_dependency"),
     (re.compile(r"SSL|TLS|CERT|CRYPTO|\bCWE-295\b", re.IGNORECASE), "ssl_crypto"),
     (re.compile(r"PICKLE|UNSERIALIZE|YAML[-_ ]?LOAD|DESERIAL|\bCWE-502\b", re.IGNORECASE), "deserialization"),
+    (
+        re.compile(
+            r"CFG-DOCKER|CLOUD-COMPOSE|CLOUD-K8S|DOCKERFILE|PRIVILEGED|DOCKER[-_ ]?SOCK|ROOT[-_ ]?USER|RUNASUSER|HOSTNETWORK|HOSTPID",
+            re.IGNORECASE,
+        ),
+        "container_hardening",
+    ),
 )
 
 
@@ -334,7 +577,7 @@ class ImpactRemediationEngine:
     def classify_category(finding: dict[str, Any]) -> str:
         combined = " ".join(
             str(finding.get(k) or "")
-            for k in ("rule_id", "cwe", "message", "description")
+            for k in ("rule_id", "cwe", "alert_name", "message", "description")
         )
         for pattern, category in _CATEGORY_PATTERNS:
             if pattern.search(combined):

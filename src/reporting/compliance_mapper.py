@@ -51,11 +51,23 @@ _CWE_MAP: dict[str, tuple[str, tuple[str, ...]]] = {
     # A01: Broken Access Control
     "CWE-22": (OWASP_A01, ("T1083", "T1190")),
     "CWE-98": (OWASP_A01, ("T1083", "T1190")),
+    "CWE-352": (OWASP_A01, ("T1190",)),
     "CWE-942": (OWASP_A01, ("T1190",)),
     "CWE-250": (OWASP_A01, ("T1068",)),
     "CWE-269": (OWASP_A01, ("T1068",)),
     "CWE-284": (OWASP_A01, ("T1068",)),
     "CWE-732": (OWASP_A01, ("T1068",)),
+    # A02 additions (cleartext / mixed content)
+    "CWE-311": (OWASP_A02, ("T1557",)),
+    # A08 additions (Subresource Integrity)
+    "CWE-345": (OWASP_A08, ("T1195",)),
+    "CWE-353": (OWASP_A08, ("T1195",)),
+    "CWE-829": (OWASP_A08, ("T1195",)),
+    # A05 additions (Clickjacking & Cookie flags)
+    "CWE-1021": (OWASP_A05, ("T1190",)),
+    "CWE-614": (OWASP_A05, ("T1557",)),
+    "CWE-1004": (OWASP_A05, ("T1190",)),
+    "CWE-1275": (OWASP_A05, ("T1190",)),
     # A06: Vulnerable & Outdated Components
     "CWE-1104": (OWASP_A06, ("T1195",)),
     "CWE-1035": (OWASP_A06, ("T1195",)),

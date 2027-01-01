@@ -1677,8 +1677,64 @@
       }
     }
 
+    const CHAT_SESSION_STORAGE_KEY = "siber_ajan_chat_session_id";
+
+    function generateNewSessionId() {
+      const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
+      const rand = Math.random().toString(36).slice(2, 6);
+      return `chat-${stamp}-${rand}`;
+    }
+
+    function getActiveChatSessionId() {
+      const input = document.getElementById("chat-session-id");
+      let sid = (input && input.value ? input.value : "").trim();
+      if (!sid) {
+        try {
+          sid = (localStorage.getItem(CHAT_SESSION_STORAGE_KEY) || "").trim();
+        } catch (_) {
+          sid = "";
+        }
+      }
+      if (!sid) {
+        sid = generateNewSessionId();
+      }
+      if (input && input.value !== sid) {
+        input.value = sid;
+      }
+      try {
+        localStorage.setItem(CHAT_SESSION_STORAGE_KEY, sid);
+      } catch (_) {}
+      return sid;
+    }
+
+    (function initChatSessionId() {
+      const input = document.getElementById("chat-session-id");
+      if (!input) return;
+      let stored = "";
+      try {
+        stored = (localStorage.getItem(CHAT_SESSION_STORAGE_KEY) || "").trim();
+      } catch (_) {}
+      if (stored) {
+        input.value = stored;
+      } else {
+        const fresh = generateNewSessionId();
+        input.value = fresh;
+        try {
+          localStorage.setItem(CHAT_SESSION_STORAGE_KEY, fresh);
+        } catch (_) {}
+      }
+      input.addEventListener("change", () => {
+        const val = input.value.trim() || generateNewSessionId();
+        input.value = val;
+        try {
+          localStorage.setItem(CHAT_SESSION_STORAGE_KEY, val);
+        } catch (_) {}
+        loadChatHistory();
+      });
+    })();
+
     async function loadChatHistory() {
-      const sessionId = document.getElementById("chat-session-id").value.trim() || "default";
+      const sessionId = getActiveChatSessionId();
       const thread = document.getElementById("chat-thread");
       try {
         const params = new URLSearchParams({ session_id: sessionId, limit: "50" });
@@ -1805,7 +1861,7 @@
       const alertBox = document.getElementById("chat-alert");
       const question = document.getElementById("chat-question").value.trim();
       const toolOutput = document.getElementById("chat-tool-output").value.trim();
-      const sessionId = document.getElementById("chat-session-id").value.trim() || "default";
+      const sessionId = getActiveChatSessionId();
       const reportName = (document.getElementById("chat-report-select").value || "").trim() || null;
       const includeLatest = document.getElementById("chat-include-latest-report").checked;
 
@@ -2162,24 +2218,26 @@
 
     document.getElementById("new-chat-btn").addEventListener("click", async () => {
       const sessionInput = document.getElementById("chat-session-id");
-      const sessionId = (sessionInput.value || "").trim() || "default";
+      const oldSessionId = getActiveChatSessionId();
       const alertBox = document.getElementById("chat-alert");
       try {
-        const res = await fetch(`/api/chat/history?session_id=${encodeURIComponent(sessionId)}`, {
+        await fetch(`/api/chat/history?session_id=${encodeURIComponent(oldSessionId)}`, {
           method: "DELETE",
         });
-        if (res.ok) {
-          document.getElementById("chat-question").value = "";
-          document.getElementById("chat-tool-output").value = "";
-          document.getElementById("chat-thread").innerHTML =
-            '<p class="muted">Yeni sohbet başlatıldı. Oturum geçmişi temizlendi.</p>';
-          alertBox.className = "alert show success";
-          alertBox.textContent = `Oturum '${sessionId}' temizlendi; yeni sohbete hazırsınız.`;
-        }
-      } catch (err) {
-        alertBox.className = "alert show error";
-        alertBox.textContent = `Temizleme hatası: ${err.message}`;
+      } catch (_) {
+        // Proceed with fresh session ID even if previous session was empty
       }
+      const freshSessionId = generateNewSessionId();
+      sessionInput.value = freshSessionId;
+      try {
+        localStorage.setItem(CHAT_SESSION_STORAGE_KEY, freshSessionId);
+      } catch (_) {}
+      document.getElementById("chat-question").value = "";
+      document.getElementById("chat-tool-output").value = "";
+      document.getElementById("chat-thread").innerHTML =
+        '<p class="muted">Yeni sohbet başlatıldı. Temiz oturum bağlamı hazır.</p>';
+      alertBox.className = "alert show success";
+      alertBox.textContent = `Yeni sohbet oturumu başlatıldı (${freshSessionId}).`;
     });
 
     document.getElementById("refresh-chat-btn").addEventListener("click", () => {

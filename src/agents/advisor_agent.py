@@ -19,12 +19,15 @@ ADVISOR_SYSTEM_PROMPT = (
     "Sen yetkili sızma testi, CTF analizi ve yerel laboratuvar çalışmaları için çalışan "
     "kıdemli bir teknik siber güvenlik asistanısın. Yanıtlarını net, kısa ve profesyonel Türkçe ile ver.\n"
     "Çalışma ilkelerin:\n"
-    "1) Bağlam Farkındalığı: Önceki sohbet turlarını, yerel bilgi tabanından (RAG) gelen metodolojileri "
-    "ve ekli güvenlik raporu bağlamını (Kural ID, CWE, URL/dosya, önem seviyesi) doğrudan referans alarak yanıtla.\n"
-    "2) Doğrudan Teknik Analiz: Gereksiz giriş cümleleri, tekrarlı etik/yasal uyarılar ve uzun ders niteliğinde "
+    "1) Çok Turlu Konuşma Sadakati: Kullanıcı takip sorusu sorduğunda ('bunun', 'bunu', 'peki kod çözümü nedir?', "
+    "'bir önceki bulgu' vb.) MUTLAKA bir önceki sohbet turunda aktif olarak incelenen zafiyete ve konuya sadık kal; "
+    "kullanıcı açıkça başka bir bulguya geçmek istemedikçe rapordaki başka bir bulguya atlama.\n"
+    "2) Bağlam Farkındalığı: Sistem bağlamındaki ekli güvenlik raporu özetini (Kural ID, CWE, URL/dosya, önem seviyesi) "
+    "ve yerel bilgi tabanı (RAG) metodolojilerini referans vererek yanıtla.\n"
+    "3) Doğrudan Teknik Analiz: Gereksiz giriş cümleleri, tekrarlı etik/yasal uyarılar ve uzun ders niteliğinde "
     "paragraflar yazma. Doğrudan kök neden, teknik mekanizma, ilgili yapılandırma/kod incelemesi ve "
-    "güvenli doğrulama/analiz adımlarına odaklan.\n"
-    "3) Somut Çıktı: Mümkün olduğunda kısa kod örnekleri, yapılandırma düzeltmeleri, HTTP/log gösterge "
+    "güvenli doğrulama/çözüm adımlarına odaklan.\n"
+    "4) Somut Çıktı: Mümkün olduğunda kısa kod örnekleri, yapılandırma düzeltmeleri, HTTP/log gösterge "
     "kontrolleri ve adım adım teknik triage listeleri sun; savunma/yama adımlarını net ve uygulanabilir tut."
 )
 
@@ -205,59 +208,83 @@ class SecurityAdvisorAgent(BaseAgent):
             },
         )
 
-        # 1. Retrieve RAG context from local KnowledgeBase
-        rag_query = f"{effective_question} {tool_output[:200]}".strip()
-        if report_context and report_context.get("findings"):
-            top_rules = " ".join(
-                str(f.get("rule_id") or "")
-                for f in report_context["findings"][:5]
-                if isinstance(f, dict)
+        # 1. Load recent multi-turn conversation history (last 10-15 messages, oldest -> newest)
+        # Skip broken offline-fallback placeholder turns so they never pollute active reasoning.
+        recent_turns = self.chat_history.get_history(session_id=session_id, limit=history_limit)
+        history_messages: list[dict[str, str]] = []
+        for idx, msg in enumerate(recent_turns):
+            if msg.role not in {"user", "assistant"} or not msg.message.strip():
+                continue
+            if (
+                msg.role == "assistant"
+                and msg.total_tokens == 0
+                and "LLM sunucusuna (OmniRoute" in msg.message
+            ):
+                continue
+            # Preserve richer context (up to 4500 chars) for the most recent 2 turns
+            max_chars = 4500 if idx >= len(recent_turns) - 2 else 1800
+            history_messages.append(
+                {
+                    "role": msg.role,
+                    "content": self.security_guard.redact_secrets(msg.message[:max_chars]),
+                }
             )
-            rag_query = f"{rag_query} {top_rules}".strip()
+
+        # 2. Retrieve RAG context from local KnowledgeBase
+        # On follow-up turns, anchor RAG retrieval on the current question + previous turn topic
+        # rather than dumping unrelated report rules into the query.
+        if history_messages:
+            last_ctx_snippet = history_messages[-1]["content"][:220]
+            rag_query = f"{effective_question} {last_ctx_snippet}".strip()
+        else:
+            rag_query = f"{effective_question} {tool_output[:200]}".strip()
+            if report_context and report_context.get("findings"):
+                top_rules = " ".join(
+                    str(f.get("rule_id") or "")
+                    for f in report_context["findings"][:5]
+                    if isinstance(f, dict)
+                )
+                rag_query = f"{rag_query} {top_rules}".strip()
         rag_context = self._build_rag_context(rag_query, limit=5)
 
-        # 2. Load recent multi-turn conversation history (last 10-15 messages, oldest -> newest)
-        recent_turns = self.chat_history.get_history(session_id=session_id, limit=history_limit)
-        history_messages: list[dict[str, str]] = [
-            {
-                "role": msg.role,
-                "content": self.security_guard.redact_secrets(msg.message[:2000]),
-            }
-            for msg in recent_turns
-            if msg.role in {"user", "assistant"} and msg.message.strip()
-        ]
+        rag_json_block = (
+            json.dumps(
+                [
+                    {
+                        "category": e.get("category"),
+                        "rule_id": e.get("rule_id"),
+                        "target": e.get("target"),
+                        "trust_score": e.get("trust_score"),
+                        "content": e.get("content"),
+                    }
+                    for e in rag_context
+                ],
+                ensure_ascii=False,
+                indent=2,
+            )
+            if rag_context
+            else ""
+        )
 
-        # 3. Compose system prompt (with optional isolated report context) and current user prompt
+        # 3. Compose system prompt (always holds report_context; holds RAG on follow-up turns so
+        # the final user message stays focused on the user's exact follow-up question)
         system_sections = [ADVISOR_SYSTEM_PROMPT, PROMPT_INJECTION_GUARD_RULE]
         if report_context:
             isolated_report = self._format_report_context(report_context)
             system_sections.append(
                 "### Ekli Güvenlik Raporu Bağlamı (Doğrulanmış Bulgular — İzole Veri)\n"
                 "Kullanıcı bu rapordaki bulgular hakkında soru sorduğunda aşağıdaki doğrulanmış "
-                "kural ID, CWE, konum/URL ve önem seviyelerini doğrudan referans al:\n"
+                "kural ID, CWE, konum/URL ve önem seviyelerini referans al. Ancak bir takip sorusunda "
+                "kullanıcı yeni bir bulgu belirtmedikçe önceki turda konuşulan bulguya odaklanmaya devam et:\n"
                 f"{isolated_report}"
             )
+        if history_messages and rag_json_block:
+            system_sections.append(f"### Yerel Bilgi Tabanı Bağlamı (RAG)\n{rag_json_block}")
         guarded_system_prompt = "\n\n".join(system_sections)
 
         prompt_sections: list[str] = []
-        if rag_context:
-            prompt_sections.append(
-                "### Yerel Bilgi Tabanı Bağlamı (RAG)\n"
-                + json.dumps(
-                    [
-                        {
-                            "category": e.get("category"),
-                            "rule_id": e.get("rule_id"),
-                            "target": e.get("target"),
-                            "trust_score": e.get("trust_score"),
-                            "content": e.get("content"),
-                        }
-                        for e in rag_context
-                    ],
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+        if not history_messages and rag_json_block:
+            prompt_sections.append(f"### Yerel Bilgi Tabanı Bağlamı (RAG)\n{rag_json_block}")
         prompt_sections.append(
             f"### Kullanıcı Sorusu\n{self.security_guard.redact_secrets(effective_question)}"
         )
@@ -274,6 +301,7 @@ class SecurityAdvisorAgent(BaseAgent):
         # 4. Call OmniRouteClient with tier="strong" + native multi-turn history
         used_fallback = False
         model_fallback_used = False
+        llm_error_type: str | None = None
         token_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         selected_model = str(
             model or getattr(self.llm_client, "strong_model", "") or "auto"
@@ -303,8 +331,9 @@ class SecurityAdvisorAgent(BaseAgent):
                 answer = self._fallback_advisory_response(
                     effective_question, safe_tool_output, rag_context, report_context
                 )
-        except Exception:
+        except Exception as exc:
             used_fallback = True
+            llm_error_type = type(exc).__name__
             answer = self._fallback_advisory_response(
                 effective_question, safe_tool_output, rag_context, report_context
             )
@@ -337,6 +366,7 @@ class SecurityAdvisorAgent(BaseAgent):
                 "history_turns_sent": len(history_messages),
                 "report_context_name": report_context_name or None,
                 "model_fallback_used": model_fallback_used,
+                "llm_error_type": llm_error_type,
                 "total_tokens": token_usage["total_tokens"],
                 "used_fallback": used_fallback,
             },

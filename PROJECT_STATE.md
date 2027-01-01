@@ -2,14 +2,14 @@
 
 ## Mevcut Sürüm ve Genel Durum
 
-- **Aktif Sürüm:** **Siber Ajan v3.2.0**
-- **Test Durumu:** **`174 / 174 passed`** (`pytest tests -v`, self-audit dahil **0 High / 0 Medium** bulgu)
+- **Aktif Sürüm:** **Siber Ajan v3.4.0**
+- **Test Durumu:** **`180 / 180 passed`** (`pytest tests -v`, self-audit dahil **0 High / 0 Medium** bulgu)
 - **Canlı Lab Doğrulaması:** **OWASP Juice Shop** hedefi üzerinde canlı lab senaryoları (web/API analizi, orkestratör uzman yönlendirmesi, Kali Lab köprüsü ve bilgi tabanı entegrasyonu) başarıyla doğrulandı.
 - **Yayın / Güvenlik Durumu:** Yerel-öncelikli (`127.0.0.1:8000`), RBAC (`viewer`/`analyst`/`admin`), kriptografik hash-zincirli `AuditLogger`, hız sınırı, DNS Rebinding koruması ve otomatik secret maskeleme aktif.
 
 ---
 
-## Tamamlanan Fazlar (v3.2 Yol Haritası)
+## Tamamlanan Fazlar (v3.2 – v3.4 Yol Haritası)
 
 ### v1 & v2 Temeli (Tamamlandı)
 - **V1 (Aşama 3–16):** `ScopeGuard`, `AuditLogger`, `OmniRouteClient`, `ToolRegistry`, SAST (`CodeSecurityScanner`), `PassiveReportParser`, `ConfigHardeningAuditor`, `CloudContainerAuditor`, `ForensicsArtifactAnalyzer`, `OSSecurityAuditor`, `DependencySupplyChainAuditor` (SBOM), `OrchestratorAgent` (`full-audit`), `KnowledgeBase` (SQLite+FTS5 + `kb_seeder`), `SecurityAdvisorAgent`, `ChatHistoryStore`, FastAPI yerel yönetim paneli (`--web`).
@@ -34,7 +34,16 @@
 - **Faz 4 — Kalıcı & Güncellenebilir Bilgi Tabanı + Canlı Lab Doğrulaması:**
   - `src/core/knowledge_manager.py`: `knowledge_base/` altında kategorize JSON/Markdown kart yönetimi (`owasp`, `linux_privesc`, `windows_ad`, `network`, `custom_notes`), `SecurityGuard.redact_secrets()`, path traversal engeli, `GET/POST/PUT/DELETE /api/knowledge`, **"Bilgi Tabanı"** sekmesi.
   - Orkestratöre otomatik `<knowledge_base_context>` enjeksiyonu (`top_k=3`, yalnızca eşleşme varsa; Serbest Sohbet tamamen izole).
-  - **OWASP Juice Shop** üzerinde canlı lab doğrulaması ve **174/174 pytest** yeşil doğrulaması tamamlandı.
+  - **OWASP Juice Shop** üzerinde canlı lab doğrulaması tamamlandı.
+
+### v3.3 – v3.4 Faz 5 & Faz 6 (Tamamlandı ve Doğrulandı)
+- **Faz 5 — Kali Lab → Uzman Sohbet Tek Tık Aktarım & Tek Tıkla Pentest Raporu Dışa Aktarma (v3.3):**
+  - `kali_router.py` (`/api/kali/ui`) üzerinde geçerli tarama çıktısı varken aktifleşen **"Uzman Sohbete Gönder"** butonu ve `sessionStorage` (`siber_ajan_kali_transfer`) → `/?tab=chat&from=kali` tek tık aktarımı eklendi.
+  - `POST /api/reports/export` (RBAC: `viewer`/`analyst`/`admin`) ile `SecurityGuard.redact_secrets()`, XSS kaçışlaması, `AuditLogger` kaydı ve `@media print` destekli temiz Markdown (`.md`) / yazdırılabilir HTML/PDF dışa aktarımı (`Rapor İndir (.md)`, `Yazdır / PDF`) eklendi; Serbest Sohbet tamamen izole korundu.
+- **Faz 6 — Vaka Sepeti (Evidence Basket) & Rapor Hedef Alanı Normalizasyonu (v3.4):**
+  - `kali_router.py` (`/api/kali/ui`) üzerinde birden fazla tarama çıktısını `sessionStorage` (`siber_ajan_evidence_basket`) içinde biriktiren **Vaka Sepeti** paneli (`#addToBasketBtn`, `#clearBasketBtn`, `#sendBasketToChatBtn`) eklendi; tüm sepet düzenli başlıklarla (`--- [1] tool | target | command ---`) birleştirilip gerçek hedef bilgisiyle tek tıkla Uzman Sohbet'e aktarılıyor.
+  - `src/web/static/index.html` üzerinde Kali Lab'dan gelen gerçek `target` değeri aktif Uzman Sohbet oturumuyla (`siber_ajan_chat_targets`) ilişkilendirildi ve `src/web/app.py` (`POST /api/reports/export`) içinde `chat-...` oturum kimlikleri / `default` / boş değerler `Belirtilmedi` olarak normalize edildi.
+  - Tam test paketi **`180 / 180 passed`** (`tests/test_phase5_workflow.py` + `tests/test_phase6_evidence_basket.py` dahil, **0 High / 0 Medium** self-audit) ile doğrulandı.
 
 ---
 
@@ -55,7 +64,7 @@ siber-ajan/
 │   ├── agents/                  # orchestrator, specialist_agents (10 profil), advisor_agent, verification_agent, reporting_agent, code_agent, analysis_agent, forensics_agent, os_agent
 │   ├── reporting/               # pdf_exporter, sarif_exporter, diff_engine, analytics, compliance_mapper, impact_remediation
 │   └── web/                     # app.py (FastAPI) & static/index.html (koyu tema tek sayfa panel + KaTeX)
-└── tests/                       # 174 pytest testi (tamamı yeşil)
+└── tests/                       # 180 pytest testi (tamamı yeşil)
 ```
 
 ---
@@ -63,7 +72,7 @@ siber-ajan/
 ## Doğrulama Komutları
 
 ```powershell
-# Tam test paketi (174 passed)
+# Tam test paketi (180 passed)
 .\.venv\Scripts\pytest.exe tests -v
 
 # Yerel Yönetim Paneli (http://127.0.0.1:8000 ve /api/kali/ui)

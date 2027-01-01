@@ -1,8 +1,8 @@
-# Siber Ajan v3.2.0 — Modüler Çoklu Ajan Siber Güvenlik, DevSecOps ve Lab Platformu
+# Siber Ajan v3.4.0 — Modüler Çoklu Ajan Siber Güvenlik, DevSecOps ve Lab Platformu
 
-Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, **çoklu uzman ajan** mimarisine sahip otonom savunma güvenliği, DevSecOps denetimi, multimodal analiz ve izole lab otomasyon platformu. Çoklu dil SAST, çevrimdışı SCA/SBOM, pasif yerel DevSecOps araç çalıştırıcısı (`Semgrep`, `Gitleaks`, `Trivy`, `Bandit`, `pip-audit`), 5 aşamalı canlı SSE ilerleme takipli Nmap/OWASP ZAP rapor önceliklendirme, 10 profilli **Çoklu Uzman Ajan Orkestratörü**, kalıcı güncellenebilir **Bilgi Tabanı**, **Multimodal (Görsel/PDF/DOCX) + KaTeX** sohbeti, onay kapılı **Kali Linux SSH Köprüsü** ve kurumsal Türkçe PDF / SARIF 2.1.0 raporlama yeteneklerini tek bir sertleştirilmiş yerel (`127.0.0.1`) yönetim panelinde ve CLI arayüzünde birleştirir.
+Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, **çoklu uzman ajan** mimarisine sahip otonom savunma güvenliği, DevSecOps denetimi, multimodal analiz ve izole lab otomasyon platformu. Çoklu dil SAST, çevrimdışı SCA/SBOM, pasif yerel DevSecOps araç çalıştırıcısı (`Semgrep`, `Gitleaks`, `Trivy`, `Bandit`, `pip-audit`), 5 aşamalı canlı SSE ilerleme takipli Nmap/OWASP ZAP rapor önceliklendirme, 10 profilli **Çoklu Uzman Ajan Orkestratörü**, kalıcı güncellenebilir **Bilgi Tabanı**, **Multimodal (Görsel/PDF/DOCX) + KaTeX** sohbeti, onay kapılı **Kali Linux SSH Köprüsü + Vaka Sepeti (Evidence Basket)** ve tek tıkla Pentest (`.md` / yazdırılabilir HTML), kurumsal Türkçe PDF ve SARIF 2.1.0 raporlama yeteneklerini tek bir sertleştirilmiş yerel (`127.0.0.1`) yönetim panelinde ve CLI arayüzünde birleştirir.
 
-> **Doğrulama Durumu (v3.2.0):** `174 passed` — tüm birim, entegrasyon, RBAC, SSE/polling, multimodal, bilgi tabanı, pasif DevSecOps ve **0 High / 0 Medium self-audit** testleri yeşil.
+> **Doğrulama Durumu (v3.4.0):** `180 passed` — tüm birim, entegrasyon, RBAC, SSE/polling, multimodal, bilgi tabanı, pasif DevSecOps, Kali-to-Chat Vaka Sepeti, Pentest Raporu dışa aktarma ve **0 High / 0 Medium self-audit** testleri yeşil.
 
 ---
 
@@ -38,9 +38,10 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, **çoklu uzman ajan**
   - **`pip_audit`** (Python `requirements.txt` OSV/CVE denetimi)
 - `detect_installed_tools()` yalnızca `shutil.which` ile salt-okunur kurulum durumunu raporlar (otomatik kurulum yapmaz). `DefenseToolRunner` (`GET /api/defense-tools`, `POST /api/defense-tools/run`), hedef yolu proje kök diziniyle sınırlar (path traversal ve kabuk metakarakteri engeli), sabit argüman listesi + `shell=False` kullanır, çıktıyı `SecurityGuard.redact_secrets()` ile temizler ve kurulu olmayan araçlar için örnek manuel komut döner.
 
-### 4. Onay Kapılı Kali Linux SSH Köprüsü (`kali_bridge.py`, `kali_router.py`, `/api/kali/ui`)
+### 4. Onay Kapılı Kali Linux SSH Köprüsü, Tek Tık Aktarım & Vaka Sepeti (`kali_bridge.py`, `kali_router.py`, `/api/kali/ui`)
 - Yerel lab ortamındaki Kali Linux makinesine `paramiko` üzerinden bağlanan onay kapılı SSH köprüsü ve özel **Kali Lab** arayüzü (`/api/kali/ui` — ana panel üst menüsünden tek tıkla açılır).
 - **Güvenlik Korumaları:** Yalnızca `ALLOWED_TARGETS` içindeki yetkili lab hedeflerine izin verir (kapsam dışı IP/domain kesinlikle reddedilir), komut enjeksiyonu karakterlerini engeller, aktif komutlar için açık kullanıcı onay kapısı uygular ve terminal çıktılarındaki ANSI kaçış dizilerini temizleyerek okunabilir biçimde sunar.
+- **Kali Lab → Uzman Sohbet Tek Tık Aktarım & Vaka Sepeti (Evidence Basket):** Tekil bir tarama çıktısını doğrudan **"Uzman Sohbete Gönder"** ile aktarabilir veya birden fazla Kali Lab tarama çıktısını tarayıcı oturumunda (`sessionStorage` — `siber_ajan_evidence_basket`) toplayıp düzenli başlıklarla (`--- [1] tool | target | command ---`) birleştirilmiş bağlam ve gerçek hedef bilgisiyle tek tıkla **Uzman Sohbet**'e (`/?tab=chat&from=kali`) gönderebilirsiniz. Serbest Sohbet sekmesi bu akıştan tamamen izoledir.
 
 ### 5. Kalıcı & Güncellenebilir Bilgi Tabanı (`src/core/knowledge_manager.py`, `knowledge_base/`)
 - `knowledge_base/` dizini altında kategorize edilmiş (`owasp`, `linux_privesc`, `windows_ad`, `network`, `custom_notes`) JSON/Markdown bilgi kartları ile yerleşik metodoloji dokümanlarını yönetir (`GET /api/knowledge`, `POST /api/knowledge`, `PUT /api/knowledge/{item_id}`, `DELETE /api/knowledge/{item_id}`).
@@ -51,6 +52,7 @@ Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, **çoklu uzman ajan**
 - **Dahili SAST & Çevrimdışı SCA (`src/tools/`):** Python, JS/TS, PHP ve C# statik kod analizi (`code_scanner.py`), çevrimdışı `requirements.txt`/`package.json` CVE taraması (`dependency_scanner.py`), SBOM üretimi, Bulut/K8s/Docker/OS sertleştirme ve salt-okunur adli analiz (hash, magic bytes, Shannon entropi, IOC).
 - **5 Aşamalı Canlı İlerleme Takibi (SSE + Polling):** Nmap XML ve OWASP ZAP JSON rapor analizleri (`POST /api/analyze/start`, `GET /api/analyze/stream/{job_id}`, `GET /api/analyze/status/{job_id}`) boyunca 5 aşamayı yüzde (`%`), canlı saniye sayacı ve **Quality Gate (`PASS`/`FAIL`)** rozetiyle yayınlar; senkron `POST /api/analyze` ve `POST /api/reports/import` tam uyumludur.
 - **Kurumsal PDF, SARIF 2.1.0, Diff, OWASP/MITRE & Granüler CWE Şablonları (`src/reporting/`):** Türkçe font destekli PDF (`fpdf2`), GitHub Code Scanning uyumlu SARIF 2.1.0, iki rapor arası `fixed`/`new`/`persistent` Diff analizi, OWASP Top 10 (2021) + MITRE ATT&CK uyumluluk haritası, zamanlanmış taramalar, SSRF korumalı Webhook bildirimleri ve kural/CWE bazlı granüler web çözüm şablonları (CSRF, CSP, Clickjacking, Mixed Content, SRI, Cookie, CORS).
+- **Tek Tıkla Pentest Raporu Dışa Aktarma (`POST /api/reports/export`):** Uzman Sohbet analiz yanıtlarını `SecurityGuard.redact_secrets()` maskelemesi, sıkı XSS kaçışlaması, `AuditLogger` kaydı ve oturum-bağlı gerçek hedef normalizasyonu (`chat-...` oturum kimlikleri yerine gerçek hedef IP/URL veya `Belirtilmedi`) ile temiz Markdown (`.md`) veya `@media print` destekli yazdırılabilir HTML/PDF raporu olarak tek tıkla dışa aktarır (RBAC: `viewer` / `analyst` / `admin`).
 
 ---
 
@@ -127,7 +129,7 @@ KALI_SSH_KEY_PATH=/path/to/id_ed25519
   - **Yeni Analiz Başlat:** Tek tık Full Audit (SAST + Config + Bulut + Bağımlılık), PDF/SARIF/JSON dışa aktarım ve asenkron arka plan görevleri.
   - **Kod & Bağımlılık Denetimi:** Kurulu pasif DevSecOps araçlarını (`semgrep`, `gitleaks`, `trivy`, `bandit`, `pip_audit`) salt-okunur yerel dizinde çalıştırma.
   - **Rapor Yükle (Nmap / ZAP):** 5 aşamalı canlı SSE/polling ilerleme çubuğu, geçen süre sayacı ve Quality Gate (`PASS`/`FAIL`) değerlendirmesi.
-  - **Uzman Sohbet (CTF & Lab):** Otomatik/manuel 10 uzmanlı Çoklu Ajan Orkestratörü, rapor bağlamı, sürükle-bırak görsel/PDF/DOCX ekleri ve KaTeX matematik gösterimi.
+  - **Uzman Sohbet (CTF & Lab):** Otomatik/manuel 10 uzmanlı Çoklu Ajan Orkestratörü, rapor bağlamı, Kali Lab tekli/Vaka Sepeti aktarımı, tek tıkla **Rapor İndir (.md)** / **Yazdır / PDF**, sürükle-bırak görsel/PDF/DOCX ekleri ve KaTeX matematik gösterimi.
   - **Serbest Sohbet:** RAG ve bilgi tabanından tamamen izole genel çok turlu sohbet, model seçici, özel model ID ve multimodal ekler.
   - **Bilgi Tabanı:** Kategorize not/bulgu ekleme, arama, silme ve orkestratöre otomatik bağlam aktarımı.
   - **Raporlar / Trend & Zamanlama / Hafıza Arama / Denetim Kayıtları:** Diff karşılaştırma, OWASP/MITRE grafikleri, istisna yönetimi ve hash-zinciri bütünlük doğrulaması.
@@ -169,18 +171,16 @@ Invoke-RestMethod http://127.0.0.1:8000/api/health
 .\.venv\Scripts\pytest.exe tests -v
 ```
 
-Güncel doğrulama durumu: **`174 passed`** (self-audit dahil **0 High / 0 Medium** bulgu).
+Güncel doğrulama durumu: **`180 passed`** (self-audit dahil **0 High / 0 Medium** bulgu).
 
 ---
 
-## Sürüm Notları — v3.2.0
+## Sürüm Notları — v3.4.0
 
-- **Çoklu Uzman Ajan Orkestratörü (10 Profil):** `specialist_agents.py` ve `OrchestratorAgent.orchestrate_task()` ile 10 uzman alan profili, sıkılaştırılmış kelime-sınırı yönlendirmesi (`windows_ad` ve `reverse_malware` yanlış tetikleme koruması), tek çağrıda birleşik strong-tier sentez, `FALLBACK_MODELS`/Gemini yedek zinciri, `GET /api/agents` ve `POST /api/agents/orchestrate` eklendi; **Serbest Sohbet** tamamen izole korundu.
-- **Multimodal Ekler, Gemini Vision & KaTeX:** `attachments.py` (PNG/JPG/WEBP, PDF, DOCX, kod/log; XXE & ZIP-bomb korumalı), `POST /api/attachments/parse`, Gemini Vision 404 otomatik failover, sürükle-bırak önizleme rozetleri ve kod bloklarını koruyan KaTeX matematik işleme eklendi.
-- **Pasif DevSecOps Entegrasyonu:** `defense_tools.py` & `defense_runner.py` (`semgrep`, `gitleaks`, `trivy`, `bandit`, `pip_audit`), salt-okunur kurulum tespiti, proje kökü izolasyonu, `shell=False` çalıştırma ve **"Kod & Bağımlılık Denetimi"** sekmesi eklendi.
-- **Onay Kapılı Kali Linux SSH Köprüsü:** `kali_bridge.py`, `kali_router.py` ve üst menüden erişilen `/api/kali/ui` (**Kali Lab**) arayüzü; kapsam dışı hedef engeli, komut enjeksiyonu filtresi ve ANSI temizliğiyle entegre edildi.
-- **Kalıcı & Güncellenebilir Bilgi Tabanı:** `knowledge_manager.py`, kategorize JSON/Markdown kart yönetimi (`GET/POST/PUT/DELETE /api/knowledge`), `SecurityGuard.redact_secrets()`, path traversal engeli, **"Bilgi Tabanı"** sekmesi ve orkestratöre otomatik `<knowledge_base_context>` enjeksiyonu eklendi.
-- **Canlı Lab Doğrulaması & Test Paketi:** OWASP Juice Shop üzerinde canlı lab doğrulaması tamamlandı; **174/174 pytest testi yeşil** (`0 High / 0 Medium` self-audit).
+- **Vaka Sepeti (Evidence Basket) & Rapor Hedef Normalizasyonu (v3.4 — Faz 6):** Kali Lab (`/api/kali/ui`) arayüzüne birden fazla tarama çıktısını `sessionStorage` (`siber_ajan_evidence_basket`) üzerinde toplayıp birleşik bağlam ve gerçek hedef bilgisiyle tek tıkla Uzman Sohbet'e gönderen **Vaka Sepeti** eklendi. Kali Lab'dan gelen gerçek hedef IP/URL aktif Uzman Sohbet oturumuyla ilişkilendirildi ve `POST /api/reports/export` üzerinde `chat-...` oturum kimliklerinin hedef olarak yazılması engellenerek `Belirtilmedi` normalizasyonu uygulandı.
+- **Kali Lab → Uzman Sohbet Tek Tık Aktarım & Pentest Raporu Dışa Aktarma (v3.3 — Faz 5):** Kali Lab terminal çıktısını `sessionStorage` (`siber_ajan_kali_transfer`) ile tek tıkla Uzman Sohbet'e aktarma ve uzman yanıtlarını `POST /api/reports/export` üzerinden `SecurityGuard.redact_secrets()`, XSS kaçışlaması ve `AuditLogger` kaydıyla temiz `.md` veya yazdırılabilir HTML/PDF raporu olarak indirme yeteneği eklendi.
+- **Çoklu Uzman Ajan Orkestratörü, Multimodal Ekler, Pasif DevSecOps & Kalıcı Bilgi Tabanı (v3.2 — Faz 1–4):** 10 uzman profilli `SpecialistAgentRegistry`, sıkılaştırılmış yönlendirme, izole Serbest Sohbet, PNG/JPG/WEBP/PDF/DOCX ek ayrıştırıcı + Gemini Vision failover + KaTeX, pasif yerel DevSecOps araçları (`semgrep`, `gitleaks`, `trivy`, `bandit`, `pip_audit`), onay kapılı Kali SSH köprüsü ve kategorize kalıcı Bilgi Tabanı (`knowledge_manager.py`, `<knowledge_base_context>`) tamamlandı.
+- **Canlı Lab Doğrulaması & Test Paketi:** OWASP Juice Shop üzerinde canlı lab doğrulaması tamamlandı; **180/180 pytest testi yeşil** (`0 High / 0 Medium` self-audit).
 
 ---
 
@@ -205,5 +205,5 @@ siber-ajan/
 │   ├── agents/                  # SpecialistAgentRegistry (10 profil), Master Orchestrator, Advisor, Verification, Reporting ve uzman ajanlar
 │   ├── reporting/               # PDF (fpdf2), SARIF 2.1.0, Diff Engine, Analytics, OWASP/MITRE Compliance, Granüler Impact & Remediation
 │   └── web/                     # Sertleştirilmiş FastAPI uygulaması (SSE/Polling, RBAC) ve koyu tema tek sayfa panel
-└── tests/                       # 174 pytest testi (birim, entegrasyon, multimodal, orkestratör, KB, DevSecOps, güvenlik sertleştirme ve self-audit)
+└── tests/                       # 180 pytest testi (birim, entegrasyon, multimodal, orkestratör, KB, DevSecOps, Kali-to-Chat Vaka Sepeti, rapor dışa aktarma, güvenlik sertleştirme ve self-audit)
 ```

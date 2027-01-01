@@ -1,187 +1,186 @@
-# Siber Ajan v3.1 — Modüler Otonom Siber Güvenlik ve Denetim Platformu
+# Siber Ajan v3.2.0 — Modüler Çoklu Ajan Siber Güvenlik, DevSecOps ve Lab Platformu
 
-Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, çoklu ajan mimarisine sahip savunma, CTF/lab danışmanlığı ve güvenlik değerlendirme platformu. Kaynak kodu statik analizi (SAST), çevrimdışı bağımlılık/tedarik zinciri denetimi (SCA & SBOM), yapılandırma/bulut/işletim sistemi sertleştirme, dijital adli analiz, 5 aşamalı canlı ilerleme takipli Nmap/OWASP ZAP rapor önceliklendirme, çok turlu RAG & rapor bağlamlı uzman sohbeti ve kurumsal Türkçe PDF / SARIF 2.1.0 raporlama yeteneklerini tek bir yerel yönetim panelinde ve CLI arayüzünde birleştirir.
+Python 3.11+ tabanlı, **yerel öncelikli (local-first)**, **çoklu uzman ajan** mimarisine sahip otonom savunma güvenliği, DevSecOps denetimi, multimodal analiz ve izole lab otomasyon platformu. Çoklu dil SAST, çevrimdışı SCA/SBOM, pasif yerel DevSecOps araç çalıştırıcısı (`Semgrep`, `Gitleaks`, `Trivy`, `Bandit`, `pip-audit`), 5 aşamalı canlı SSE ilerleme takipli Nmap/OWASP ZAP rapor önceliklendirme, 10 profilli **Çoklu Uzman Ajan Orkestratörü**, kalıcı güncellenebilir **Bilgi Tabanı**, **Multimodal (Görsel/PDF/DOCX) + KaTeX** sohbeti, onay kapılı **Kali Linux SSH Köprüsü** ve kurumsal Türkçe PDF / SARIF 2.1.0 raporlama yeteneklerini tek bir sertleştirilmiş yerel (`127.0.0.1`) yönetim panelinde ve CLI arayüzünde birleştirir.
 
----
-
-## Mimari Özet
-
-### 1. Çoklu Ajan Orkestrasyonu (`src/agents/`)
-- **`OrchestratorAgent`:** Gelen göreve göre yalnızca ilgili uzman ajanları seçer, geçmiş hedef bulgularını hafızadan (`KnowledgeBase`) bağlama enjekte eder ve **`Uzman Ajan(lar)` -> `VerificationAgent` -> `ReportingAgent`** zincirini uçtan uca yürütür.
-- **Uzman Ajanlar:**
-  - `SourceCodeAnalysisAgent` — Çoklu dil SAST taraması.
-  - `DefensiveAnalysisAgent` — Yapılandırma (`Dockerfile`, `sshd_config`, `.env`), Bulut/Container (AWS IAM, Docker Compose, Kubernetes), Pasif Rapor (SARIF/JSON/Log) ve çevrimdışı SCA taraması.
-  - `OSSecurityAgent` — Linux & Windows işletim sistemi sertleştirme denetimi.
-  - `DependencySupplyChainAgent` — Manifest denetimi ve CycloneDX benzeri yerel SBOM üretimi.
-  - `DigitalForensicsAgent` — Salt okunur hash (MD5/SHA-1/SHA-256), magic-byte uzantı uyuşmazlığı, Shannon entropi ve IOC çıkarımı.
-  - `SecurityAdvisorAgent` — Çok turlu (multi-turn) CTF & Lab Uzman Sohbeti, yerel RAG bilgi tabanı ve izole **rapor bağlamı (report context)** enjeksiyonu; `ChatHistoryStore` (`logs/chat_history.db`) üzerinden oturum bazlı (`session_id`) son 10–15 mesajlık konuşma geçmişini LLM'e iletir, `system` prompt içindeki rapor/RAG yerleşimiyle takip sorularında önceki bulguya sadık kalır ve arayüzde tek tıkla **"Yeni Sohbet"** sıfırlaması sunar.
-- **Katmanlı Model Yönlendirme & Yedek Model Zinciri (`src/core/llm_client.py`):** `OmniRouteClient`, görev katmanına göre `FAST_MODEL` (`VerificationAgent`) veya `STRONG_MODEL` (`ReportingAgent`, `SecurityAdvisorAgent`) seçer; zaman aşımı (`LLM_TIMEOUT_SECONDS`), `429` hız sınırı veya servis hatası oluştuğunda `.env` üzerindeki `FALLBACK_MODELS` yedek model zincirine otomatik geçiş yapar ve her geçişi `AuditLogger`'a `llm_fallback` olarak kaydeder.
-- **`VerificationAgent` (`FAST_MODEL`):** Yanlış pozitifleri (test dosyaları, şablon değerler, yorum satırları) ayıklar; doğrulanan bulguları `trust_score=0.9` ile bilgi tabanına kaydeder.
-- **`ReportingAgent` (`STRONG_MODEL`):** Yönetici özeti, risk dağılımı, geçmiş bulgularla karşılaştırma ve somut çözüm önerileri içeren Türkçe Markdown + isteğe bağlı JSON raporları üretir.
-
-### 2. Yerel Hafıza & RAG Bilgi Tabanı (`src/core/memory.py`, `knowledge_base/`)
-- SQLite + FTS5 tabanlı kalıcı bilgi tabanı (`logs/memory.db`) güven skoru (`min_trust`) filtrelemesi ve bulgu tekilleştirme (deduplication) sağlar.
-- `knowledge_base/` dizinindeki metodoloji dokümanları (Web keşfi, Linux/Windows yetki yükseltme, ağ servis triage, SAST/bulut/adli analiz kontrol listeleri) idempotent olarak bilgi tabanına işlenir (`--seed-kb` veya Web Panel).
-
-### 3. Çoklu Dil SAST & Çevrimdışı SCA Motoru (`src/tools/`)
-- **SAST (`code_scanner.py`):** Python (AST tabanlı `eval`/`exec`, `shell=True`, `os.popen`, dinamik SQLi, `pickle.loads`, `yaml.load`, Flask `debug=True`), JavaScript/TypeScript (`eval`, `new Function`, DOM XSS, `child_process.exec`, güvensiz CORS), PHP (SQLi, komut enjeksiyonu, `unserialize`, LFI/RFI) ve C# (`SqlCommand` birleştirme, `Process.Start`, SSL doğrulama atlatma, gömülü connection string) + genel secret/API key tespiti. Hem klasör hem tek dosya taramasını destekler.
-- **Çevrimdışı SCA (`dependency_scanner.py`):** Dış ağa çıkmadan `requirements.txt` ve `package.json` dosyalarındaki sabitlenmemiş sürümleri ve bilinen yüksek riskli eski kütüphane sürümlerini CVE/CWE referanslarıyla raporlar.
-
-### 4. Nmap XML / OWASP ZAP JSON Rapor İçe Aktarıcı & 5 Aşamalı Canlı İlerleme Takibi (`src/tools/report_importer.py`, `src/core/progress_tracker.py`)
-- Dış araçlardan alınan `.xml` (Nmap) ve `.json` (OWASP ZAP) çıktılarını XXE korumasıyla ayrıştırır, açık port/servis/NSE bulgularını ve CWE eşlemeli ZAP uyarılarını tekilleştirerek `VerificationAgent` + `SecurityAdvisorAgent` + `PolicyGate` + `ReportingAgent` hattından geçirir.
-- **5 Aşamalı Canlı İlerleme Akışı (SSE + Polling):** `AnalysisProgressTracker` üzerinden başlatılan (`POST /api/analyze/start`) rapor analizleri şu 5 aşamayı yüzde (`%`) ve Türkçe durum mesajıyla canlı olarak yayınlar:
-  1. **%15 — Dosya & XXE/Güvenlik Doğrulama** (`ALLOWED_TARGETS`, boyut ve XXE kontrolü)
-  2. **%35 — Importer Ajanı** (Nmap XML / OWASP ZAP JSON ayrıştırma ve tekilleştirme)
-  3. **%55 — Verification & False-Positive Eleme**
-  4. **%80 — Threat/Remediation & LLM Analizi**
-  5. **%95 → %100 — Quality Gate (`PASS`/`FAIL`) & Rapor Oluşturma**
-- Web paneli öncelikle **Server-Sent Events (`GET /api/analyze/stream/{job_id}`)** ile bağlanır, bağlantı kesilirse otomatik olarak hafif polling ucuna (`GET /api/analyze/status/{job_id}`) geçer; mevcut senkron `POST /api/analyze` ve `POST /api/reports/import` uç noktaları geriye dönük uyumluluk için korunur.
-
-### 5. Kurumsal PDF & SARIF 2.1.0 Rapor Üreticileri (`src/reporting/`)
-- **Kurumsal PDF (`pdf_exporter.py`):** Saf Python (`fpdf2`) tabanlı PDF motoru, sistem TrueType fontlarını (Windows Arial/Segoe UI, Linux DejaVuSans; Türkçe karakter desteği: `ğ, ü, ş, ı, İ, ö, ç`) kullanarak kapak başlığı, tarih/hedef özeti, High/Medium/Low risk dağılım kartları ve bulgu tabloları üretir.
-- **SARIF 2.1.0 (`sarif_exporter.py`):** Doğrulanmış SAST, SCA, Config, Cloud ve Nmap/ZAP bulgularını resmi **SARIF 2.1.0** (`application/sarif+json`) şemasına (`$schema`, `version: "2.1.0"`, `runs[].tool.driver.rules`, `results[].level [error|warning|note]`, `locations`) dönüştürür. Tüm alanlar dışa aktarımdan önce `SecurityGuard.redact_secrets()` filtresinden geçirilir; GitHub Code Scanning ve SIEM araçlarıyla doğrudan uyumludur.
-- **Rapor Karşılaştırma, Trend & Uyumluluk Eşleme (`diff_engine.py`, `analytics.py`, `compliance_mapper.py`):** İki `.md` veya `.json` raporu parmak iziyle karşılaştırarak **Kapatılan (`fixed`)**, **Yeni (`new`)** ve **Devam Eden (`persistent`)** bulguları ile `risk_delta` özetini çıkarır (`GET /api/reports/diff`). Çevrimdışı `ComplianceMapper`, bulguları resmi **OWASP Top 10 (2021)** kategorilerine ve **MITRE ATT&CK** tekniklerine (`T1190`, `T1059`, `T1552`, `T1083`, `T1195` vb.) eşleyerek `SecurityAnalytics` (`GET /api/analytics/summary`), PDF raporları ve Web Panel **Trend & Zamanlama** sekmesine entegre eder.
-- **Tehdit Senaryosu, Veri/Yetki Etki Analizi & Granüler CWE/Web Çözüm Şablonları (`impact_remediation.py`):** Tamamen çevrimdışı ve savunma odaklı `ImpactRemediationEngine`, doğrulanmış High ve Medium bulgular için kavramsal tehdit senaryosu (`threat_scenario`), erişilebilir/değiştirilebilir veri ve yetki alanı analizi (`data_and_access_impact`), bileşik risk korelasyonu (`compound_risks`) ve güvenli kod/başlık örneği içeren düzeltme planı (`remediation_plan`) üretir. Kural ID ve CWE bazlı granüler web güvenlik şablonları — **CSRF (`CWE-352`/`ZAP-10202`)**, **CSP (`CWE-693`/`ZAP-10038`/`10055`)**, **Clickjacking (`CWE-1021`/`ZAP-10020`)**, **Mixed Content (`CWE-311`/`ZAP-10040`)**, **SRI (`CWE-345`/`ZAP-90003`)**, **Cookie Bayrakları (`CWE-614`/`1004`/`1275`)**, **CORS (`CWE-942`)** ve yalnızca konteyner bulgularına özel `container_hardening` — sayesinde LLM zaman aşımında dahi her bulgu kendi sınıfına uygun çözüm önerisi alır. Markdown/PDF raporlara, `GET /api/reports/{report_name}/impact` ucuna ve Web Panel **Raporlar** sekmesindeki *"Etki & Düzeltme Analizi"* kartlarına entegredir.
-
-### 6. Asenkron Görev Kuyruğu, Zamanlanmış Taramalar & SSRF Korumalı Webhook'lar (`src/core/`)
-- **Asenkron Görev Kuyruğu (`job_manager.py`):** SQLite (`logs/jobs.db`) + `ThreadPoolExecutor(max_workers=2)` ile analiz görevlerini arka planda (`queued` -> `running` -> `completed`/`failed`) yürütür (`POST /api/jobs/run`, `GET /api/jobs`, `GET /api/jobs/{job_id}`).
-- **Zamanlanmış Otonom Tarama Motoru (`scheduler.py`):** Harici bağımlılık olmadan (`threading.Event` + `logs/schedules.db`, `SCHEDULER_ENABLED` varsayılan `false`) periyodik taramaları (en az 5 dk aralık) `JobManager` üzerinden yürütür (`GET/POST /api/schedules`, `DELETE /api/schedules/{id}`, `POST /api/schedules/{id}/trigger`). Yeni taramayı önceki raporla `ReportDiffEngine` üzerinden otomatik karşılaştırıp yeni High/Critical regresyon varsa `WebhookNotifier`'a *"Regression / Yeni Kritik Bulgu"* bildirimi gönderir.
-- **Güvenlik Kalite Kapısı & İstisna Yönetimi (`policy.py`):** `PolicyGate`, `.env` üzerindeki `POLICY_MAX_HIGH` (varsayılan `0`), `POLICY_MAX_MEDIUM` (`5`) ve `POLICY_MAX_LOW` (`-1` / sınırsız) eşiklerine göre raporları `PASS`/`FAIL` olarak değerlendirir (`GET /api/policy/evaluate/{report_name}`, CLI `--fail-on HIGH|MEDIUM|LOW` -> ihlalde çıkış kodu `2`). `SuppressionStore` (`logs/suppressions.db`), admin onaylı ve süreli (`expires_at`) risk kabul istisnalarını yönetir (`GET/POST/DELETE /api/suppressions`); süresi dolan istisnalar otomatik devre dışı kalır ve susturulan bulgular denetim izi için ayrı sayaçta korunur.
-- **Webhook Bildirim Motoru (`notifier.py`):** `WEBHOOK_ENABLED=true` ve `WEBHOOK_MIN_SEVERITY` (varsayılan `HIGH`) üstü bulgu varsa Discord/Slack/Generic JSON uyumlu bildirim gönderir; yalnızca `https://`, izinli `WEBHOOK_ALLOWED_HOSTS`, `follow_redirects=False`, 5 sn timeout, `SecurityGuard.redact_secrets()` maskelemesi ve DNS çözümleme sonrası loopback/RFC1918/metadata IP engeli (`SSRF_BLOCKED`) uygular.
-
-### 7. GitHub Actions CI/CD Güvenlik Hattı (`.github/workflows/ci.yml`)
-- `main` dalına yapılan `push` ve `pull_request` işlemlerinde en az yetki ilkesiyle (`permissions: { contents: read }`) otomatik olarak çalışır:
-  1. Python 3.11 + sabitlenmiş `requirements.txt` kurulumu ve tam `pytest tests -v` doğrulaması.
-  2. Kendi **Self-Audit** kapısı (`src/` SAST + `requirements.txt` SCA + `Dockerfile` + `docker-compose.yml` üzerinde 0 High/Medium bulgu şartı).
-  3. Sertleştirilmiş `Dockerfile` derleme doğrulaması (`docker build --no-cache`).
+> **Doğrulama Durumu (v3.2.0):** `174 passed` — tüm birim, entegrasyon, RBAC, SSE/polling, multimodal, bilgi tabanı, pasif DevSecOps ve **0 High / 0 Medium self-audit** testleri yeşil.
 
 ---
 
-## Güvenlik Kalkanları (Defense-in-Depth)
+## Temel Yetenekler ve Mimari Özet
+
+### 1. Çoklu Uzman Ajan Orkestratörü & İzole Serbest Sohbet (`src/agents/`, `src/core/free_chat.py`)
+- **10 Uzman Ajan Profili (`specialist_agents.py`):** Modüler `SpecialistAgentRegistry` üzerinden tanımlanan alan uzmanları:
+  1. `web_security` — Web Uygulama & API Güvenliği (OWASP Top 10, SQLi, XSS, CSRF, SSRF, CORS, File Upload, RCE)
+  2. `network_security` — Ağ & Port/Protokol Güvenliği (Nmap, SMB, SSH, SNMP, TLS, Firewall)
+  3. `linux_security` — Linux Sistem & Yetki Yükseltme (SUID, sudoers, capabilities, cron, systemd)
+  4. `windows_ad` — Windows & Active Directory Güvenliği (Kerberos, LDAP, NTLM, GPO, BloodHound, WinRM, SYSVOL)
+  5. `mobile_security` — Android/APK & Mobil Güvenlik (OWASP MASVS, AndroidManifest, WebView, deeplink)
+  6. `cloud_security` — Bulut, IAM & Container/K8s (AWS IAM, Dockerfile, Compose, Kubernetes RBAC/PodSecurity)
+  7. `reverse_malware` — Tersine Mühendislik & Zararlı Yazılım Analizi (Ghidra, IDA, disassembly, packer/entropi, YARA)
+  8. `source_code` — Kaynak Kodu / SAST / Secret Analizi (Python/JS/TS/PHP/C# statik analizi ve SCA)
+  9. `forensics_ir` — Dijital Adli Analiz & Olay Müdahale (DFIR, IOC çıkarımı, hash doğrulama, zaman çizelgesi)
+  10. `verification_reporting` — Bulguları Doğrulama, Yanlış Pozitif Eleme & Kurumsal Raporlama
+- **Sıkılaştırılmış Yönlendirme & Tek Çağrıda Sentez (`orchestrator.py`):** Ana Yönetici Ajan (`POST /api/agents/orchestrate`, `GET /api/agents`), görev ve ek içeriğini kelime-sınırı duyarlı puanlamayla analiz ederek yalnızca ilgili **1–3 uzmanı** seçer (tek alanlı sorguda yalnızca 1 uzman — maksimum token tasarrufu; web-only sorgular `windows_ad` uzmanını, `reverse shell` / `SUID binary` ifadeleri ise `reverse_malware` uzmanını yanlışlıkla tetiklemez). 429 hız sınırından kaçınmak için tüm seçili uzmanların talimatlarını tek bir yapılandırılmış `strong`-tier çağrısında birleştirir ve hata/limit durumunda `FALLBACK_MODELS` + Gemini yedek zincirine otomatik geçer.
+- **Bağımsız Serbest Sohbet (`POST /api/chat/free`, `GET /api/chat/free/models`):** RAG, `ScopeGuard`, rapor bağlamı ve `<knowledge_base_context>` enjeksiyonundan tamamen izole çok turlu (`free_*` oturum öneki) genel sohbet sekmesi; `FREE_CHAT_MODEL` varsayılanı, canlı `/v1/models` seçici, özel model ID girişi ve açılır/kapanır özel sistem promptu sunar.
+- **Çok Turlu CTF & Lab Uzman Sohbeti (`advisor_agent.py`):** `ChatHistoryStore` (`logs/chat_history.db`) ile oturum bazlı konuşma geçmişi, `<untrusted_report_data>` içine izole edilmiş rapor bağlamı ve tek tık **"Yeni Sohbet"** sıfırlaması sağlar.
+
+### 2. Multimodal Analiz (Görsel / PDF / DOCX) & KaTeX (`src/core/attachments.py`, `src/core/llm_client.py`)
+- **Güvenli Ek Ayrıştırıcı (`POST /api/attachments/parse`):** Görsel (`png, jpg, jpeg, webp`), belge (`pdf` — `pypdf` + güvenli fallback; `docx` — `zipfile` + güvenli XML) ve kod/log/veri dosyalarını (`txt, md, log, json, xml, csv, yaml, py, js, ts, html, sql, sh, ps1` vb.) destekler. Dosya başına `10 MB` sınır, path traversal reddi, görsel magic-byte doğrulaması, XML/XXE bomb ve DOCX ZIP-bomb koruması uygular.
+- **Gemini / Vision Yönlendirmesi:** İsteğe bağlı `GEMINI_API_KEY` ve `GEMINI_VISION_MODEL` tanımlıysa görsel ekli mesajlar otomatik olarak Vision destekli Gemini uç noktasına yönlendirilir (404/hata durumunda yerleşik Vision yedeklerine otomatik geçiş yapar ve gerçek kullanılan model adını rozette gösterir).
+- **Arayüz & KaTeX:** Hem **Uzman Sohbet** hem **Serbest Sohbet** sekmelerinde sürükle-bırak ek alanı, küçük görsel önizleme rozetleri ve satır içi (`$...$`, `\(...\)`) / blok (`$$...$$`, `\[...\]`) matematik ifadelerini kod bloklarındaki Bash/PowerShell `$` değişkenlerine dokunmadan işleyen **KaTeX** desteği (çevrimdışı güvenli metin fallback'iyle) bulunur.
+
+### 3. Pasif DevSecOps Entegrasyonu (`src/tools/defense_tools.py`, `src/tools/defense_runner.py`)
+- Yalnızca yerel, salt-okunur ve pasif kod/bağımlılık/secret denetimi yapan 5 endüstri standardı DevSecOps aracını yönetir:
+  - **`semgrep`** (Çoklu dil SAST)
+  - **`gitleaks`** (Gizli anahtar / token sızıntı taraması)
+  - **`trivy`** (Bağımlılık CVE, IaC/Dockerfile ve secret denetimi)
+  - **`bandit`** (Python AST güvenlik analizi)
+  - **`pip_audit`** (Python `requirements.txt` OSV/CVE denetimi)
+- `detect_installed_tools()` yalnızca `shutil.which` ile salt-okunur kurulum durumunu raporlar (otomatik kurulum yapmaz). `DefenseToolRunner` (`GET /api/defense-tools`, `POST /api/defense-tools/run`), hedef yolu proje kök diziniyle sınırlar (path traversal ve kabuk metakarakteri engeli), sabit argüman listesi + `shell=False` kullanır, çıktıyı `SecurityGuard.redact_secrets()` ile temizler ve kurulu olmayan araçlar için örnek manuel komut döner.
+
+### 4. Onay Kapılı Kali Linux SSH Köprüsü (`kali_bridge.py`, `kali_router.py`, `/api/kali/ui`)
+- Yerel lab ortamındaki Kali Linux makinesine `paramiko` üzerinden bağlanan onay kapılı SSH köprüsü ve özel **Kali Lab** arayüzü (`/api/kali/ui` — ana panel üst menüsünden tek tıkla açılır).
+- **Güvenlik Korumaları:** Yalnızca `ALLOWED_TARGETS` içindeki yetkili lab hedeflerine izin verir (kapsam dışı IP/domain kesinlikle reddedilir), komut enjeksiyonu karakterlerini engeller, aktif komutlar için açık kullanıcı onay kapısı uygular ve terminal çıktılarındaki ANSI kaçış dizilerini temizleyerek okunabilir biçimde sunar.
+
+### 5. Kalıcı & Güncellenebilir Bilgi Tabanı (`src/core/knowledge_manager.py`, `knowledge_base/`)
+- `knowledge_base/` dizini altında kategorize edilmiş (`owasp`, `linux_privesc`, `windows_ad`, `network`, `custom_notes`) JSON/Markdown bilgi kartları ile yerleşik metodoloji dokümanlarını yönetir (`GET /api/knowledge`, `POST /api/knowledge`, `PUT /api/knowledge/{item_id}`, `DELETE /api/knowledge/{item_id}`).
+- Eklenen/güncellenen tüm içerikler kaydedilmeden önce `SecurityGuard.redact_secrets()` filtresinden geçirilir; kategori ve kart kimliklerinde path traversal engellenir ve yerleşik metodoloji dosyaları silmeye karşı korunur.
+- **Orkestratör Bağlam Enjeksiyonu:** `OrchestratorAgent.orchestrate_task`, kullanıcının görevine en ilgili bilgi tabanı kayıtlarını (`search_knowledge(query, top_k=3)`) otomatik olarak `<knowledge_base_context>` bloğu içinde bağlama ekler (eşleşme yoksa sıfır ek token tüketir; Serbest Sohbet tamamen izole kalır).
+
+### 6. Çoklu Dil SAST, Çevrimdışı SCA, 5 Aşamalı Canlı İlerleme & Kurumsal Raporlama
+- **Dahili SAST & Çevrimdışı SCA (`src/tools/`):** Python, JS/TS, PHP ve C# statik kod analizi (`code_scanner.py`), çevrimdışı `requirements.txt`/`package.json` CVE taraması (`dependency_scanner.py`), SBOM üretimi, Bulut/K8s/Docker/OS sertleştirme ve salt-okunur adli analiz (hash, magic bytes, Shannon entropi, IOC).
+- **5 Aşamalı Canlı İlerleme Takibi (SSE + Polling):** Nmap XML ve OWASP ZAP JSON rapor analizleri (`POST /api/analyze/start`, `GET /api/analyze/stream/{job_id}`, `GET /api/analyze/status/{job_id}`) boyunca 5 aşamayı yüzde (`%`), canlı saniye sayacı ve **Quality Gate (`PASS`/`FAIL`)** rozetiyle yayınlar; senkron `POST /api/analyze` ve `POST /api/reports/import` tam uyumludur.
+- **Kurumsal PDF, SARIF 2.1.0, Diff, OWASP/MITRE & Granüler CWE Şablonları (`src/reporting/`):** Türkçe font destekli PDF (`fpdf2`), GitHub Code Scanning uyumlu SARIF 2.1.0, iki rapor arası `fixed`/`new`/`persistent` Diff analizi, OWASP Top 10 (2021) + MITRE ATT&CK uyumluluk haritası, zamanlanmış taramalar, SSRF korumalı Webhook bildirimleri ve kural/CWE bazlı granüler web çözüm şablonları (CSRF, CSP, Clickjacking, Mixed Content, SRI, Cookie, CORS).
+
+---
+
+## Güvenlik & Denetim Katmanı (Defense-in-Depth)
 
 | Kalkan | Uygulama |
 | --- | --- |
-| **Kapsam Kilidi (`ALLOWED_TARGETS`)** | `ScopeGuard` ve `SecurityGuard`, yalnızca `.env` içinde izin verilen IP/CIDR/domain hedeflerini kabul eder; kapsam dışı tüm hedefleri engeller ve `AuditLogger`'a `BLOCKED` olarak yazar. |
-| **Indirect Prompt Injection İzolasyonu** | Dışarıdan yüklenen raporlar, loglar ve araç çıktıları LLM'e iletilmeden önce `<untrusted_report_data>...</untrusted_report_data>` bloklarıyla sarılır; içindeki gömülü kapanış etiketleri nötralize edilir. |
-| **Otomatik Secret Maskeleme** | API anahtarları (`sk-...`, `AKIA...`, `ghp_...`), Bearer/JWT token'lar, parolalar ve `.env` değerleri loglara, LLM'e ve PDF çıktısına gitmeden önce `***REDACTED***` olarak maskelenir. |
-| **XXE & Boyut Koruması** | XML ayrıştırıcı `<!DOCTYPE`, `<!ENTITY` ve `SYSTEM`/`PUBLIC` varlık tanımlarını reddeder; yükleme ve HTTP istek gövdesi boyut sınırlarını (10 MB / 12 MB) uygular. |
-| **Path Traversal Koruması** | `/api/reports/{filename}`, `/download` ve `/pdf` uç noktaları `_safe_resolve_report()` ile yalnızca `reports/` dizini içindeki geçerli dosyalara erişime izin verir. |
-| **Web Paneli Öz-Güvenlik Sertleştirmesi** | Sunucu yalnızca `127.0.0.1` üzerinde dinler. Host Header doğrulaması (DNS Rebinding koruması, sahte Host -> `403`), zorunlu güvenlik başlıkları (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`) ve stack trace / yerel yol sızdırmayan hata yönetimi uygulanır. |
-| **Kimlik Doğrulama, RBAC & `X-API-Key` (`AUTH_ENABLED`)** | Opsiyonel PBKDF2-HMAC-SHA256 parola doğrulaması (`hmac.compare_digest`), süreli HS256 token (`HttpOnly; SameSite=Strict` cookie veya `Bearer`), CI/CD için `X-API-Key` (`AUTH_API_KEYS`) ve 3 kademeli RBAC (`viewer` / `analyst` / `admin`; yetkisiz erişimde `403` + `AUTH_FORBIDDEN`, kimliksiz erişimde `401` + `AUTH_FAILED`). |
-| **Hız Sınırı (`RATE_LIMIT_ENABLED`)** | IP bazlı bellek içi kayan pencere (sliding window) hız sınırı: genel API (polling/SSE dahil) için dakikada 120, ağır uç noktalar (`/api/run`, `/api/jobs/run`, `/api/analyze`, `/api/analyze/start`, `/api/reports/import`, `/api/reports/import/start`, `/api/auth/login`, `/api/chat`) için dakikada 20 istek; aşımda `429 Too Many Requests` + `Retry-After`. |
-| **SSRF Korumalı Webhook (`WEBHOOK_ENABLED`)** | Yalnızca `https://` şeması, `WEBHOOK_ALLOWED_HOSTS` domain beyaz listesi, DNS çözümü sonrası loopback / RFC1918 / link-local / cloud metadata (`169.254.169.254`) engeli (`SSRF_BLOCKED`), redirect kapalı (`follow_redirects=False`), 5 sn timeout ve otomatik secret maskeleme. |
-| **Kriptografik Hash-Zincirli Denetim İzi (`AuditLogger`)** | Her denetim kaydı bir önceki kaydın SHA-256 `entry_hash` değerine (`prev_hash`, ilk kayıt `GENESIS`) kriptografik olarak bağlanır. `verify_chain()` ve `GET /api/audit/verify` uç noktası SQLite üzerindeki tek bir satır değişikliğinde dahi manipülasyonu (`valid: false`, `broken_at_id`) anında yakalar. |
+| **Yerel Dinleme & DNS Rebinding Koruması** | Web paneli yalnızca `127.0.0.1` üzerinde dinler; sahte `Host` başlıkları `403` ile reddedilir. Zorunlu güvenlik başlıkları (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`) ve stack-trace sızdırmayan hata sınırları uygulanır. |
+| **RBAC & Kimlik Doğrulama (`AUTH_ENABLED`)** | Opsiyonel PBKDF2-HMAC-SHA256 parola doğrulaması (`hmac.compare_digest`), süreli HS256 oturum token'ı (`HttpOnly; SameSite=Strict` cookie veya `Bearer`), CI/CD için `X-API-Key` ve 3 kademeli RBAC (`viewer` / `analyst` / `admin`; yetkisiz erişimde `403` + `AUTH_FORBIDDEN`). |
+| **Kriptografik Hash-Zincirli `AuditLogger`** | SQLite (`logs/audit.db`) üzerindeki her kayıt bir önceki kaydın SHA-256 `entry_hash` değerine (`prev_hash`, ilk kayıt `GENESIS`) bağlanır; `GET /api/audit/verify` tek satırlık değişikliği dahi yakalar. |
+| **Kapsam Kilidi (`ALLOWED_TARGETS`)** | `ScopeGuard`, `SecurityGuard` ve Kali SSH köprüsü yalnızca `.env` içinde izin verilen lab IP/CIDR/domain hedeflerine izin verir; kapsam dışı hedefleri `BLOCKED` olarak kaydedip reddeder. |
+| **Prompt Injection & Secret İzolasyonu** | Harici raporlar, loglar ve uzman sohbet ekleri `<untrusted_report_data>` bloklarıyla izole edilir; API anahtarları, token'lar ve parolalar log, bilgi tabanı, rapor ve PDF çıktılarında otomatik olarak `***REDACTED***` şeklinde maskelenir. |
+| **XXE, ZIP-Bomb, Path Traversal & `shell=False`** | XML `DOCTYPE`/`ENTITY` engeli, DOCX ZIP-bomb oran/boyut sınırı, `_safe_resolve_report()` / kök dizin kontrolü, `shell=False` sabit argüman yürütme ve IP bazlı kayan pencere hız sınırı (`RATE_LIMIT_ENABLED`) uygulanır. |
 
 ---
 
-## Kurulum
+## Kurulum ve Hızlı Başlangıç
 
 ### Gereksinimler
 - Python **3.11+**
-- (İsteğe bağlı) OmniRoute veya OpenAI-uyumlu yerel/uzak LLM sunucusu
+- (İsteğe bağlı) OmniRoute / OpenRouter veya Google Gemini API anahtarı
+- (İsteğe bağlı — Kali Lab SSH Köprüsü için) `paramiko` paketi ve yerel VirtualBox/lab Kali Linux SSH erişimi
 
-### Adım Adım Kurulum (Windows PowerShell)
+### 1. Kurulum (Windows PowerShell)
 
 ```powershell
 # 1. Sanal ortam oluşturun
 python -m venv .venv
 
-# 2. Sabitlenmiş bağımlılıkları kurun
+# 2. Sabitlenmiş temel bağımlılıkları kurun
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-# 3. Ortam yapılandırma dosyasını oluşturun
+# 3. (İsteğe bağlı) Kali Linux SSH Köprüsü (/api/kali/ui) için paramiko kurun
+.\.venv\Scripts\python.exe -m pip install paramiko
+
+# 4. Ortam şablonunu kopyalayıp kendi yerel değerlerinizle düzenleyin
 Copy-Item .env.example .env
-# .env dosyasını açıp OMNIROUTE_BASE_URL, OMNIROUTE_API_KEY, STRONG_MODEL, FAST_MODEL,
-# FALLBACK_MODELS, LLM_TIMEOUT_SECONDS, ALLOWED_TARGETS ve isteğe bağlı AUTH_* / RATE_LIMIT_* ayarlarını düzenleyin.
 ```
 
-#### Opsiyonel Kimlik Doğrulama, RBAC, API Anahtarı ve Hız Sınırı Ayarları (`.env`)
-- `AUTH_ENABLED=true` yapıldığında `/api/health`, `/api/auth/login`, `/api/auth/status` ve `/api/auth/logout` dışındaki tüm `/api/*` uç noktaları kimlik doğrulaması ve rol yetkisi kontrolünden geçer.
-- **RBAC Yetki Matrisi (`AUTH_USERS_JSON` veya `AUTH_API_KEYS`):**
-  - `viewer`: Salt okunur erişim (`GET /api/reports*`, `/api/reports/diff`, `/api/analyze/status/*`, `/api/analyze/stream/*`, `/api/policy/evaluate/*`, `/api/suppressions`, `/api/analytics/summary`, `/api/schedules`, `/api/jobs*`, `/api/memory*`, `/api/audit*`, `/api/status`, `/api/health`).
-  - `analyst`: `viewer` yetkileri + analiz başlatma (`POST /api/run`, `POST /api/jobs/run`, `POST /api/analyze`, `POST /api/analyze/start`), zamanlama tetikleme (`POST /api/schedules/{id}/trigger`), rapor yükleme (`POST /api/reports/import`, `POST /api/reports/import/start`) ve uzman sohbet (`POST /api/chat`, `GET/DELETE /api/chat/history`).
-  - `admin`: Tüm yetkiler (istisna ekleme/silme `POST/DELETE /api/suppressions*`, zamanlama ekleme/silme `POST/DELETE /api/schedules*` ve bilgi tabanı besleme `POST /api/memory/seed` dahil).
-- **CI/CD için `X-API-Key`:** `AUTH_API_KEYS=viewer:anahtar1,analyst:anahtar2` tanımlanarak otomasyon/CI script'leri sabit zamanlı doğrulamayla `X-API-Key` başlığı üzerinden API'ye erişebilir.
-- `RATE_LIMIT_ENABLED`, `RATE_LIMIT_GENERAL_PER_MIN` (varsayılan: `120`) ve `RATE_LIMIT_HEAVY_PER_MIN` (varsayılan: `20`) ile hız sınırı ortam bazlı ayarlanabilir.
+`.env` dosyası `.gitignore` ile takip dışındadır; hiçbir gerçek anahtar veya parola depoya eklenmez. Temel değişkenler (`.env.example` şablonunda yer alır):
 
----
+```dotenv
+# LLM & Katmanlı Yönlendirme
+OMNIROUTE_BASE_URL=http://localhost:20128/v1
+OMNIROUTE_API_KEY=your_api_key_here
+DEFAULT_MODEL=auto
+FAST_MODEL=auto
+STRONG_MODEL=auto
+FREE_CHAT_MODEL=openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+FALLBACK_MODELS=
+LLM_TIMEOUT_SECONDS=45
 
-## Çalıştırma
+# İsteğe Bağlı Doğrudan Gemini Vision Bağlantısı
+GEMINI_API_KEY=
+GEMINI_VISION_MODEL=gemini-2.5-flash
 
-### 1. Yerel Yönetim Paneli (`127.0.0.1:8000`)
+# Yetkili Lab Kapsamı
+ALLOWED_TARGETS=127.0.0.1,localhost,10.0.0.0/8,192.168.0.0/16
+
+# İsteğe Bağlı Kali Linux Lab SSH Köprüsü (yalnızca kendi lab VM bilgileriniz)
+KALI_SSH_HOST=127.0.0.1
+KALI_SSH_PORT=2222
+KALI_SSH_USER=kali
+KALI_SSH_KEY_PATH=/path/to/id_ed25519
+```
+
+### 2. Yerel Yönetim Paneli ve Kali Lab'ı Başlatma
 
 ```powershell
 .\.venv\Scripts\python.exe src\main.py --web --port 8000
 ```
 
-Tarayıcıdan `http://127.0.0.1:8000` adresini açın. Panel üzerinden:
-- **Yeni Analiz Başlat:** Full Audit (Tek Tık Kapsamlı Denetim), SAST, Yapılandırma, Bulut/K8s, İşletim Sistemi, Bağımlılık/SBOM veya Adli Analiz başlatabilir, sonuçları **PDF İndir** ile kurumsal PDF olarak alabilirsiniz.
-- **Rapor Yükle (Nmap / ZAP):** `.xml` veya `.json` tarama çıktısını yükleyip 5 aşamalı canlı SSE/polling ilerleme çubuğu, geçen süre sayacı ve **Quality Gate (`PASS`/`FAIL`)** rozeti eşliğinde risk öncelikli değerlendirme, PDF ve SARIF 2.1.0 raporu üretebilirsiniz.
-- **Uzman Sohbet (CTF & Lab):** Oturum bazlı çok turlu (`session_id`) teknik sohbet yürütebilir, analiz edilmiş raporlardan birini (*"Son Raporu Bağlama Ekle"* veya rapor seçici) izole bağlam olarak ekleyebilir ve **"Yeni Sohbet"** ile oturumu sıfırlayabilirsiniz.
-- **Raporlar / Hafıza Arama / Denetim Kayıtları:** Tüm geçmiş raporları inceleyebilir, PDF/MD/JSON indirebilir ve SQLite audit loglarını izleyebilirsiniz.
+- **Ana Yönetim Paneli:** `http://127.0.0.1:8000`
+  - **Yeni Analiz Başlat:** Tek tık Full Audit (SAST + Config + Bulut + Bağımlılık), PDF/SARIF/JSON dışa aktarım ve asenkron arka plan görevleri.
+  - **Kod & Bağımlılık Denetimi:** Kurulu pasif DevSecOps araçlarını (`semgrep`, `gitleaks`, `trivy`, `bandit`, `pip_audit`) salt-okunur yerel dizinde çalıştırma.
+  - **Rapor Yükle (Nmap / ZAP):** 5 aşamalı canlı SSE/polling ilerleme çubuğu, geçen süre sayacı ve Quality Gate (`PASS`/`FAIL`) değerlendirmesi.
+  - **Uzman Sohbet (CTF & Lab):** Otomatik/manuel 10 uzmanlı Çoklu Ajan Orkestratörü, rapor bağlamı, sürükle-bırak görsel/PDF/DOCX ekleri ve KaTeX matematik gösterimi.
+  - **Serbest Sohbet:** RAG ve bilgi tabanından tamamen izole genel çok turlu sohbet, model seçici, özel model ID ve multimodal ekler.
+  - **Bilgi Tabanı:** Kategorize not/bulgu ekleme, arama, silme ve orkestratöre otomatik bağlam aktarımı.
+  - **Raporlar / Trend & Zamanlama / Hafıza Arama / Denetim Kayıtları:** Diff karşılaştırma, OWASP/MITRE grafikleri, istisna yönetimi ve hash-zinciri bütünlük doğrulaması.
+- **Kali Lab Arayüzü:** `http://127.0.0.1:8000/api/kali/ui` (ana panel üst menüsündeki **Kali Lab** bağlantısından tek tıkla açılır).
 
-### 2. CLI Kullanım Örnekleri
+### 3. CLI Kullanım Örnekleri
 
 ```powershell
-# Kapsamlı Tek Tık Denetim (Full Audit + JSON, SARIF 2.1.0 & CI Quality Gate --fail-on)
+# Kapsamlı Tek Tık Denetim (Full Audit + JSON, SARIF 2.1.0 & CI Quality Gate)
 .\.venv\Scripts\python.exe src\main.py --full-audit .\src --export-json --export-sarif --fail-on HIGH
 
-# Çoklu Ajan Kaynak Kodu SAST Taraması
+# Çoklu Ajan SAST / Yapılandırma / Bulut / OS / Bağımlılık / Adli Analiz
 .\.venv\Scripts\python.exe src\main.py --scan-code .\src --multi-agent
-
-# Yapılandırma / Bulut / OS / Bağımlılık / Adli Analiz
 .\.venv\Scripts\python.exe src\main.py --audit-config .\Dockerfile --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-cloud .\infra --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-os .\configs --multi-agent
 .\.venv\Scripts\python.exe src\main.py --audit-deps .\requirements.txt --multi-agent
 .\.venv\Scripts\python.exe src\main.py --forensics .\sample.bin --multi-agent
 
-# Bilgi Tabanını Metodolojilerle Besleme ve Arama
+# Bilgi Tabanını Besleme, Arama ve CLI Danışman Sorgusu
 .\.venv\Scripts\python.exe src\main.py --seed-kb
 .\.venv\Scripts\python.exe src\main.py --memory-search "SQL Injection"
-
-# Uzman Danışman CLI Sorgusu
-.\.venv\Scripts\python.exe src\main.py --ask "Nmap 445/tcp SMB açık port triage adımları nelerdir?"
+.\.venv\Scripts\python.exe src\main.py --ask "OWASP CORS ve CSP sertleştirme kontrolleri nelerdir?"
 ```
 
-### 3. Docker ile Çalıştırma (Sertleştirilmiş Konteyner)
-
-Proje, çok aşamalı `python:3.11-slim` tabanlı, root olmayan (`appuser`) ve Türkçe PDF için `fonts-dejavu-core` içeren sertleştirilmiş konteyner tanımıyla gelir:
+### 4. Docker ile Çalıştırma (Sertleştirilmiş Konteyner)
 
 ```powershell
-# 1. .env dosyasının hazır olduğundan emin olun (asla imaj içine kopyalanmaz, env_file ile enjekte edilir)
 Copy-Item .env.example .env
-
-# 2. Konteyneri derleyin ve yalnızca 127.0.0.1:8000 üzerinde başlatın
 docker compose up -d --build
-
-# 3. Sağlık kontrolünü doğrulayın (AUTH_ENABLED=true olsa dahi /api/health 200 döner)
 Invoke-RestMethod http://127.0.0.1:8000/api/health
 ```
 
-**Konteyner Güvenlik Sertleştirmeleri:**
-- **Non-Root Çalışma:** Konteyner `appuser` (UID `10001`) ile çalışır; yalnızca `/app/logs` ve `/app/reports` dizinleri yazılabilirdir.
-- **Kısıtlı Çalışma Zamanı:** `security_opt: ["no-new-privileges:true"]`, `cap_drop: ["ALL"]`, `read_only: true` ve `127.0.0.1:8000:8000` loopback port eşlemesi uygulanır.
-- **Gizli Veri İzolasyonu:** `.dockerignore` dosyası `.env`, `.venv/`, `.git/`, `logs/`, `reports/`, `*.db`, `__pycache__/` ve `tests/` dizinlerini imaj bağlamından dışlar.
-- **Otomatik Sağlık Kontrolü:** `HEALTHCHECK` talimatı her 30 saniyede bir `/api/health` uç noktasını kontrol eder.
+- Çok aşamalı `python:3.11-slim`, non-root `appuser` (UID `10001`), Türkçe PDF için `fonts-dejavu-core`, `cap_drop: ["ALL"]`, `no-new-privileges:true`, `127.0.0.1:8000:8000` loopback bağlama ve 30 sn `HEALTHCHECK`.
 
-### 4. Testleri Çalıştırma
+### 5. Testleri Çalıştırma
 
 ```powershell
 .\.venv\Scripts\pytest.exe tests -v
 ```
 
-Güncel doğrulama durumu: **`148 passed`** (tüm birim, entegrasyon, SSE/polling ilerleme takibi, çok turlu sohbet, granüler CWE çözüm şablonu, RBAC, güvenlik sertleştirme ve 0 High/Medium self-audit testleri dahil).
+Güncel doğrulama durumu: **`174 passed`** (self-audit dahil **0 High / 0 Medium** bulgu).
 
 ---
 
-## Sürüm Notları — v3.1.0
+## Sürüm Notları — v3.2.0
 
-- **Çok Turlu CTF & Lab Uzman Sohbeti ve Rapor Bağlamı Enjeksiyonu:** `SecurityAdvisorAgent` oturum bazlı (`session_id`, `localStorage` kalıcılığı ve *"Yeni Sohbet"* sıfırlaması) son 10–15 mesajlık konuşma geçmişini LLM'e iletir; seçili/son raporun doğrulanmış bulgu özetini `<untrusted_report_data>` izolasyonuyla `system` prompt'una ekleyerek takip sorularında önceki bulgu odağını korur.
-- **Yedek Model Zinciri (`FALLBACK_MODELS`) ve Zaman Aşımı Yönetimi:** `OmniRouteClient`, `LLM_TIMEOUT_SECONDS` zaman aşımı veya `429` hız sınırı/servis hatalarında tanımlı yedek modeller arasında otomatik geçiş yapar ve `llm_fallback` denetim kaydı oluşturur.
-- **Kural ID / CWE Bazlı Granüler Web Çözüm Şablonları:** `ImpactRemediationEngine` ve `ComplianceMapper`; CSRF (`CWE-352`), CSP (`CWE-693`), Clickjacking (`CWE-1021`), Mixed Content (`CWE-311`), SRI (`CWE-345`), Cookie bayrakları (`CWE-614`/`1004`/`1275`) ve CORS (`CWE-942`) bulguları için doğrudan ilgili web güvenlik çözümlerini üretir; LLM zaman aşımında dahi yanlış konteyner/Dockerfile şablonu basılmasını engeller.
-- **5 Aşamalı Canlı İlerleme Takibi (SSE + Polling):** Rapor analizleri için `AnalysisProgressTracker`, `POST /api/analyze/start`, `GET /api/analyze/stream/{job_id}` (SSE) ve `GET /api/analyze/status/{job_id}` (polling) uç noktaları ile Web Panel üzerinde canlı ilerleme çubuğu, adım göstergesi, saniye sayacı ve Quality Gate (`PASS`/`FAIL`) kartı eklendi (senkron `POST /api/analyze` ve `POST /api/reports/import` tam uyumlu).
-- **Test Doğrulaması:** 148/148 test yeşil (`148 passed`), self-audit 0 High/Medium bulgu.
+- **Çoklu Uzman Ajan Orkestratörü (10 Profil):** `specialist_agents.py` ve `OrchestratorAgent.orchestrate_task()` ile 10 uzman alan profili, sıkılaştırılmış kelime-sınırı yönlendirmesi (`windows_ad` ve `reverse_malware` yanlış tetikleme koruması), tek çağrıda birleşik strong-tier sentez, `FALLBACK_MODELS`/Gemini yedek zinciri, `GET /api/agents` ve `POST /api/agents/orchestrate` eklendi; **Serbest Sohbet** tamamen izole korundu.
+- **Multimodal Ekler, Gemini Vision & KaTeX:** `attachments.py` (PNG/JPG/WEBP, PDF, DOCX, kod/log; XXE & ZIP-bomb korumalı), `POST /api/attachments/parse`, Gemini Vision 404 otomatik failover, sürükle-bırak önizleme rozetleri ve kod bloklarını koruyan KaTeX matematik işleme eklendi.
+- **Pasif DevSecOps Entegrasyonu:** `defense_tools.py` & `defense_runner.py` (`semgrep`, `gitleaks`, `trivy`, `bandit`, `pip_audit`), salt-okunur kurulum tespiti, proje kökü izolasyonu, `shell=False` çalıştırma ve **"Kod & Bağımlılık Denetimi"** sekmesi eklendi.
+- **Onay Kapılı Kali Linux SSH Köprüsü:** `kali_bridge.py`, `kali_router.py` ve üst menüden erişilen `/api/kali/ui` (**Kali Lab**) arayüzü; kapsam dışı hedef engeli, komut enjeksiyonu filtresi ve ANSI temizliğiyle entegre edildi.
+- **Kalıcı & Güncellenebilir Bilgi Tabanı:** `knowledge_manager.py`, kategorize JSON/Markdown kart yönetimi (`GET/POST/PUT/DELETE /api/knowledge`), `SecurityGuard.redact_secrets()`, path traversal engeli, **"Bilgi Tabanı"** sekmesi ve orkestratöre otomatik `<knowledge_base_context>` enjeksiyonu eklendi.
+- **Canlı Lab Doğrulaması & Test Paketi:** OWASP Juice Shop üzerinde canlı lab doğrulaması tamamlandı; **174/174 pytest testi yeşil** (`0 High / 0 Medium` self-audit).
 
 ---
 
@@ -190,19 +189,21 @@ Güncel doğrulama durumu: **`148 passed`** (tüm birim, entegrasyon, SSE/pollin
 ```text
 siber-ajan/
 ├── .github/workflows/ci.yml     # En az yetkili GitHub Actions CI/CD güvenlik ve Docker doğrulama hattı
-├── .env.example                 # Ortam değişkeni şablonu (gerçek anahtar içermez)
+├── .env.example                 # Ortam değişkeni şablonu (gerçek anahtar/parola içermez)
 ├── .gitignore                   # .env, .venv/, logs/, reports/, *.db hariç tutulur
 ├── .dockerignore                # .env, .venv/, .git/, logs/, reports/, *.db, tests/ imajdan dışlanır
 ├── Dockerfile                   # Çok aşamalı, non-root (appuser), DejaVu fontlu ve HEALTHCHECK'li imaj
 ├── docker-compose.yml           # 127.0.0.1:8000, cap_drop: ALL, no-new-privileges, kalıcı volume'lar
-├── requirements.txt             # Sabitlenmiş Python bağımlılık sürümleri
-├── knowledge_base/              # RAG metodoloji ve triage dokümanları (.md)
+├── requirements.txt             # Sabitlenmiş Python 3.11 bağımlılık sürümleri
+├── kali_bridge.py               # Onay kapılı, kapsam kontrollü Kali Linux SSH köprüsü
+├── kali_router.py               # /api/kali/* uç noktaları ve /api/kali/ui Kali Lab arayüzü
+├── knowledge_base/              # Yerleşik metodoloji (.md) ve kategorize kalıcı bilgi kartları
 ├── src/
-│   ├── main.py                  # CLI giriş noktası ve --web başlatıcı
-│   ├── core/                    # ScopeGuard, SecurityGuard, AuditLogger, Auth/RBAC, KnowledgeBase, OmniRouteClient, ProgressTracker, Scheduler, PolicyGate
-│   ├── tools/                   # SAST, Offline SCA, SBOM, Config, Cloud, OS, Forensics, Nmap/ZAP Importer
-│   ├── agents/                  # Orchestrator, Verification, Reporting, Multi-Turn Advisor ve uzman ajanlar
+│   ├── main.py                  # CLI giriş noktası ve --web (127.0.0.1) başlatıcı
+│   ├── core/                    # ScopeGuard, SecurityGuard, Auth/RBAC, AuditLogger, KnowledgeBase, KnowledgeManager, Attachments, FreeChat, OmniRouteClient (Gemini Vision), ProgressTracker, JobManager, Scheduler, PolicyGate, WebhookNotifier
+│   ├── tools/                   # SAST, Offline SCA, SBOM, Config, Cloud, OS, Forensics, Nmap/ZAP Importer, Pasif DevSecOps Registry & Runner
+│   ├── agents/                  # SpecialistAgentRegistry (10 profil), Master Orchestrator, Advisor, Verification, Reporting ve uzman ajanlar
 │   ├── reporting/               # PDF (fpdf2), SARIF 2.1.0, Diff Engine, Analytics, OWASP/MITRE Compliance, Granüler Impact & Remediation
-│   └── web/                     # Sertleştirilmiş FastAPI uygulaması (SSE/Polling) ve koyu tema tek sayfa panel
-└── tests/                       # 148 pytest testi (birim, entegrasyon, SSE/progress, güvenlik sertleştirme ve self-audit)
+│   └── web/                     # Sertleştirilmiş FastAPI uygulaması (SSE/Polling, RBAC) ve koyu tema tek sayfa panel
+└── tests/                       # 174 pytest testi (birim, entegrasyon, multimodal, orkestratör, KB, DevSecOps, güvenlik sertleştirme ve self-audit)
 ```

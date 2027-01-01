@@ -2438,8 +2438,9 @@
           thread.innerHTML = '<p class="muted">Bu oturumda henüz sohbet geçmişi yok.</p>';
           return;
         }
+        let advisorExportItems = [];
         thread.innerHTML = data.messages
-          .map((msg) => {
+          .map((msg, idx) => {
             const { bodyText: withoutAttach, attachBadge } = splitAttachmentNote(msg.message);
             const { bodyText, specialistList } = splitSpecialistNote(withoutAttach);
             const isUser = msg.role === "user";
@@ -2453,6 +2454,21 @@
                     .map((s) => `<span class="specialist-badge">${escapeHtml(s)}</span>`)
                     .join("")}</div>`
                 : "";
+            let exportActionsHtml = "";
+            if (!isUser && bodyText.trim()) {
+              const exportIdx = advisorExportItems.length;
+              advisorExportItems.push({
+                title: `Uzman Güvenlik Analiz Raporu (${sessionId})`,
+                content: bodyText,
+                specialists: specialistList,
+                target: sessionId,
+              });
+              exportActionsHtml = `
+                <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+                  <button type="button" class="btn-secondary chat-export-md-btn" data-export-idx="${exportIdx}" style="padding:4px 10px; font-size:0.78rem;">Rapor İndir (.md)</button>
+                  <button type="button" class="btn-secondary chat-export-html-btn" data-export-idx="${exportIdx}" style="padding:4px 10px; font-size:0.78rem; border-color:rgba(56,189,248,0.45); color:#7dd3fc;">Yazdır / PDF</button>
+                </div>`;
+            }
             return `
           <div class="chat-bubble ${escapeHtml(msg.role)}">
             <div class="memory-header">
@@ -2466,9 +2482,27 @@
             ${specBadgesHtml}
             ${attachBadge ? `<div class="attach-msg-badge">${escapeHtml(attachBadge)}</div>` : ""}
             ${msg.tool_output ? `<div class="muted" style="margin-top:6px;">[Ekli Çıktı: ${msg.tool_output.length} karakter]</div>` : ""}
+            ${exportActionsHtml}
           </div>`;
           })
           .join("");
+
+        thread.querySelectorAll(".chat-export-md-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.getAttribute("data-export-idx"));
+            if (!Number.isNaN(idx) && advisorExportItems[idx]) {
+              exportAdvisorReport(advisorExportItems[idx], "md");
+            }
+          });
+        });
+        thread.querySelectorAll(".chat-export-html-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.getAttribute("data-export-idx"));
+            if (!Number.isNaN(idx) && advisorExportItems[idx]) {
+              exportAdvisorReport(advisorExportItems[idx], "html");
+            }
+          });
+        });
         thread.scrollTop = thread.scrollHeight;
       } catch (err) {
         thread.innerHTML = `<p class="muted">Sohbet geçmişi yüklenemedi: ${escapeHtml(err.message)}</p>`;
@@ -4185,8 +4219,120 @@
       }
     });
 
+    // --- Kali Lab -> Uzman Sohbet Transfer & One-Click Pentest Report Export ---
+    const KALI_TRANSFER_STORAGE_KEY = "siber_ajan_kali_transfer";
+
+    async function exportAdvisorReport(item, format) {
+      const alertBox = document.getElementById("chat-alert");
+      try {
+        const res = await fetch("/api/reports/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: item.title || "Pentest Değerlendirme Raporu",
+            content: item.content || "",
+            specialists: Array.isArray(item.specialists) ? item.specialists : [],
+            target: item.target || null,
+            format,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          if (alertBox) {
+            alertBox.className = "alert show error";
+            alertBox.textContent = `Rapor dışa aktarma hatası: ${err.detail || "İstek başarısız."}`;
+          }
+          return;
+        }
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        if (format === "html") {
+          const win = window.open(blobUrl, "_blank", "noopener,noreferrer");
+          if (!win) {
+            const a = document.createElement("a");
+            a.href = blobUrl;
+            a.download = "pentest_report.html";
+            a.click();
+          }
+        } else {
+          const cd = res.headers.get("Content-Disposition") || "";
+          const match = cd.match(/filename="([^"]+)"/);
+          const filename = match ? match[1] : "pentest_report.md";
+          const a = document.createElement("a");
+          a.href = blobUrl;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+      } catch (err) {
+        if (alertBox) {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Dışa aktarma hatası: ${err.message}`;
+        }
+      }
+    }
+
+    function applyKaliTransferIfPresent() {
+      const params = new URLSearchParams(window.location.search);
+      const requestedTab = params.get("tab");
+      const fromKali = params.get("from") === "kali";
+      let rawTransfer = "";
+      try {
+        rawTransfer = sessionStorage.getItem(KALI_TRANSFER_STORAGE_KEY) || "";
+      } catch (_) {
+        rawTransfer = "";
+      }
+
+      if (!rawTransfer && requestedTab === "chat") {
+        switchTab("chat");
+        return;
+      }
+      if (!rawTransfer) return;
+
+      try {
+        sessionStorage.removeItem(KALI_TRANSFER_STORAGE_KEY);
+      } catch (_) {}
+
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawTransfer);
+      } catch (_) {
+        parsed = null;
+      }
+      if (!parsed || !parsed.output) return;
+
+      switchTab("chat");
+      const qEl = document.getElementById("chat-question");
+      const outEl = document.getElementById("chat-tool-output");
+      const alertBox = document.getElementById("chat-alert");
+
+      const targetLine = parsed.target ? `Hedef: ${parsed.target}\n` : "";
+      const cmdLine = parsed.command ? `Komut: ${parsed.command}\n` : "";
+      if (qEl) {
+        qEl.value =
+          "Aşağıdaki Kali Lab tarama çıktısını analiz et; gerçek bulguları, olası false positive'leri ve öncelikli doğrulama/kapatma adımlarını çıkar:\n\n" +
+          targetLine +
+          cmdLine;
+      }
+      if (outEl) {
+        outEl.value = String(parsed.output || "");
+      }
+      if (alertBox) {
+        alertBox.className = "alert show success";
+        alertBox.textContent =
+          "Kali Lab tarama çıktısı Uzman Sohbete aktarıldı. 'Danışmana Sor' ile çoklu ajan analizini başlatabilirsiniz.";
+      }
+      if (fromKali || requestedTab) {
+        try {
+          window.history.replaceState({}, document.title, "/");
+        } catch (_) {}
+      }
+    }
+
     // Initial load
-    checkAuthAndBoot();
+    checkAuthAndBoot().then(() => applyKaliTransferIfPresent());
   </script>
 </body>
 </html>

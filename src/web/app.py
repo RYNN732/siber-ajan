@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime, timezone
+import html as html_lib
 import json
 import math
 import os
@@ -343,6 +344,16 @@ class KnowledgeItemUpdateRequest(BaseModel):
     category: Optional[str] = Field(default=None, min_length=1, max_length=40)
     content: Optional[str] = Field(default=None, min_length=1, max_length=32000)
     tags: Optional[list[str]] = None
+
+
+class ReportExportRequest(BaseModel):
+    """Request payload for one-click Markdown / printable HTML Pentest Report export."""
+
+    title: str = Field(default="Pentest Değerlendirme Raporu", min_length=1, max_length=200)
+    content: str = Field(..., min_length=1, max_length=200000)
+    specialists: list[str] = Field(default_factory=list)
+    target: Optional[str] = Field(default=None, max_length=200)
+    format: Literal["md", "html"] = Field(default="md")
 
 
 class ReportImportRequest(BaseModel):
@@ -1200,6 +1211,141 @@ def create_app(
         return active_policy_gate.evaluate_report_file(
             report_file,
             suppression_store=suppression_store,
+        )
+
+    @application.post("/api/reports/export")
+    def export_pentest_report(request: ReportExportRequest) -> Response:
+        """Export an expert analysis response as a sanitized Markdown (.md) or printable HTML report."""
+        audit_logger, _, _ = _get_services()
+        guard = SecurityGuard()
+
+        safe_title = guard.redact_secrets(request.title.strip()) or "Pentest Değerlendirme Raporu"
+        safe_content = guard.redact_secrets(request.content.strip())
+        safe_target = guard.redact_secrets((request.target or "").strip()) or "Belirtilmedi"
+        safe_specialists = [
+            guard.redact_secrets(str(s).strip())
+            for s in request.specialists
+            if str(s).strip()
+        ]
+        now_utc = datetime.now(timezone.utc)
+        timestamp_str = now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+        file_stamp = now_utc.strftime("%Y%m%d_%H%M%S")
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", safe_title.lower()).strip("_")[:40] or "pentest_report"
+
+        if request.format == "md":
+            specialists_line = ", ".join(safe_specialists) if safe_specialists else "Siber Ajan Uzman Danışmanı"
+            md_body = (
+                f"# {safe_title}\n\n"
+                f"- **Tarih:** {timestamp_str}\n"
+                f"- **Hedef:** `{safe_target}`\n"
+                f"- **Görev Alan Uzmanlar:** {specialists_line}\n"
+                f"- **Üretici:** Siber Ajan v3.3\n\n"
+                f"---\n\n"
+                f"{safe_content}\n"
+            )
+            payload_bytes = md_body.encode("utf-8")
+            filename = f"{slug}_{file_stamp}.md"
+            media_type = "text/markdown; charset=utf-8"
+        else:
+            esc_title = html_lib.escape(safe_title, quote=True)
+            esc_target = html_lib.escape(safe_target, quote=True)
+            esc_time = html_lib.escape(timestamp_str, quote=True)
+            spec_badges = (
+                "".join(
+                    f'<span class="badge">{html_lib.escape(s, quote=True)}</span>'
+                    for s in safe_specialists
+                )
+                if safe_specialists
+                else '<span class="badge">Siber Ajan Uzman Danışmanı</span>'
+            )
+
+            # Safely format fenced code blocks & prose while HTML-escaping every character
+            code_blocks: list[str] = []
+
+            def _stash_code(match: re.Match[str]) -> str:
+                idx = len(code_blocks)
+                code_text = html_lib.escape(match.group(1).strip("\r\n"), quote=True)
+                code_blocks.append(f"<pre class=\"code\"><code>{code_text}</code></pre>")
+                return f"__EXPORT_CODE_BLOCK_{idx}__"
+
+            staged = re.sub(r"```[a-zA-Z0-9_+-]*\r?\n([\s\S]*?)```", _stash_code, safe_content)
+            escaped_prose = html_lib.escape(staged, quote=True)
+            escaped_prose = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", escaped_prose)
+            escaped_prose = re.sub(r"(?<!\*)\*\*([^*\n]+)\*\*(?!\*)", r"<strong>\1</strong>", escaped_prose)
+            escaped_prose = escaped_prose.replace("\r\n", "\n").replace("\n", "<br/>\n")
+            for idx, block_html in enumerate(code_blocks):
+                escaped_prose = escaped_prose.replace(f"__EXPORT_CODE_BLOCK_{idx}__", block_html)
+
+            html_doc = f"""<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<title>{esc_title}</title>
+<style>
+  body {{ font-family: "Segoe UI", system-ui, -apple-system, sans-serif; color: #0f172a; background: #f8fafc; margin: 0; padding: 32px; line-height: 1.6; }}
+  .sheet {{ max-width: 900px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 32px 36px; box-shadow: 0 4px 18px rgba(15,23,42,0.06); }}
+  .header {{ border-bottom: 2px solid #0284c7; padding-bottom: 16px; margin-bottom: 22px; }}
+  h1 {{ margin: 0 0 10px 0; font-size: 1.6rem; color: #0f172a; }}
+  .meta {{ font-size: 0.88rem; color: #475569; display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 10px; }}
+  .badges {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
+  .badge {{ display: inline-block; padding: 3px 10px; border-radius: 999px; background: #e0f2fe; color: #0369a1; font-size: 0.78rem; font-weight: 600; }}
+  .content {{ font-size: 0.95rem; color: #1e293b; word-break: break-word; }}
+  pre.code {{ background: #0f172a; color: #e2e8f0; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 0.84rem; line-height: 1.45; white-space: pre-wrap; }}
+  code {{ background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-family: Consolas, ui-monospace, monospace; font-size: 0.88em; }}
+  pre.code code {{ background: transparent; padding: 0; color: inherit; }}
+  .footer {{ margin-top: 28px; padding-top: 12px; border-top: 1px solid #e2e8f0; font-size: 0.78rem; color: #64748b; display: flex; justify-content: space-between; }}
+  .print-btn {{ float: right; background: #0284c7; color: #fff; border: none; border-radius: 6px; padding: 7px 14px; font-size: 0.84rem; font-weight: 600; cursor: pointer; }}
+  @media print {{
+    body {{ background: #ffffff; padding: 0; }}
+    .sheet {{ border: none; box-shadow: none; padding: 0; max-width: 100%; }}
+    .print-btn {{ display: none; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <button class="print-btn" onclick="window.print()">Yazdır / PDF Kaydet</button>
+    <div class="header">
+      <h1>{esc_title}</h1>
+      <div class="meta">
+        <span><strong>Tarih:</strong> {esc_time}</span>
+        <span><strong>Hedef:</strong> <code>{esc_target}</code></span>
+      </div>
+      <div class="badges">{spec_badges}</div>
+    </div>
+    <div class="content">{escaped_prose}</div>
+    <div class="footer">
+      <span>Siber Ajan v3.3 — Savunma &amp; Pentest Raporu</span>
+      <span>Gizli anahtarlar otomatik maskelenmiştir</span>
+    </div>
+  </div>
+</body>
+</html>
+"""
+            payload_bytes = html_doc.encode("utf-8")
+            filename = f"{slug}_{file_stamp}.html"
+            media_type = "text/html; charset=utf-8"
+
+        audit_logger.log_event(
+            agent_name="web_dashboard",
+            action="report_export",
+            target=filename,
+            status="COMPLETED",
+            details={
+                "format": request.format,
+                "title": safe_title[:120],
+                "target": safe_target[:120],
+                "specialists_count": len(safe_specialists),
+                "size_bytes": len(payload_bytes),
+            },
+        )
+
+        return Response(
+            content=payload_bytes,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
         )
 
     @application.get("/api/reports")

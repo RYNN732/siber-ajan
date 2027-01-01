@@ -135,6 +135,10 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
     if viewer_allowed:
         return True
 
+    # All authenticated roles (viewer / analyst / admin) may export formatted reports
+    if norm_method == "POST" and norm_path == "/api/reports/export":
+        return True
+
     if norm_role == "viewer":
         return False
 

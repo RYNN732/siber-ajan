@@ -59,6 +59,9 @@ def kali_ui():
   button { padding: 10px 16px; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
   .btn-primary { background: #238636; color: #fff; }
   .btn-warn { background: #d29922; color: #0d1117; }
+  .btn-chat { background: #1f6feb; color: #fff; font-size: 13px; padding: 7px 14px; }
+  .btn-chat:disabled { background: #21262d; color: #6e7681; cursor: not-allowed; }
+  .output-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 10px; }
   .btn-back { background: #21262d; color: #e6edf3; text-decoration: none; padding: 8px 14px; border-radius: 6px; font-size: 13px; }
   #approvalBox { display: none; border-color: #d29922; background: #d299221a; }
   pre { background: #010409; border: 1px solid #30363d; border-radius: 6px; padding: 14px; overflow-x: auto; white-space: pre-wrap; min-height: 160px; font-size: 13px; color: #7ee787; }
@@ -99,12 +102,28 @@ def kali_ui():
   </div>
 
   <div class="card">
-    <label>Terminal Çıktısı</label>
+    <div class="output-header">
+      <label style="margin-bottom:0;">Terminal Çıktısı</label>
+      <button id="sendToChatBtn" class="btn-chat" type="button" onclick="sendToExpertChat()" disabled>Uzman Sohbete Gönder</button>
+    </div>
     <pre id="outputBox">Hazır.</pre>
   </div>
 </div>
 
 <script>
+let lastValidScan = null;
+
+function sendToExpertChat() {
+  if (!lastValidScan) return;
+  try {
+    sessionStorage.setItem('siber_ajan_kali_transfer', JSON.stringify(lastValidScan));
+  } catch (e) {
+    alert('Tarayıcı oturum depolamasına erişilemedi.');
+    return;
+  }
+  window.location.href = '/?tab=chat&from=kali';
+}
+
 async function init() {
   const st = await fetch('/api/kali/status').then(r => r.json());
   const badge = document.getElementById('statusBadge');
@@ -133,7 +152,10 @@ async function runTool(approved) {
   const extra_args = rawArgs ? rawArgs.split(/\\s+/) : [];
   const out = document.getElementById('outputBox');
   const box = document.getElementById('approvalBox');
+  const sendBtn = document.getElementById('sendToChatBtn');
 
+  lastValidScan = null;
+  if (sendBtn) sendBtn.disabled = true;
   out.textContent = approved ? 'Kali üzerinde çalıştırılıyor...' : 'Kontrol ediliyor...';
   const res = await fetch('/api/kali/run', {
     method: 'POST',
@@ -152,7 +174,18 @@ async function runTool(approved) {
   if (res.status === 'blocked' || res.status === 'error') {
     out.textContent = `[${res.status.toUpperCase()}] ${res.message || res.stderr}`;
   } else {
-    out.textContent = `$ ${res.command}\\n\\n${res.stdout || ''}${res.stderr ? '\\n[STDERR]\\n' + res.stderr : ''}`;
+    const formattedOutput = `$ ${res.command}\\n\\n${res.stdout || ''}${res.stderr ? '\\n[STDERR]\\n' + res.stderr : ''}`;
+    out.textContent = formattedOutput;
+    if ((res.stdout && res.stdout.trim()) || (res.stderr && res.stderr.trim())) {
+      lastValidScan = {
+        tool_id,
+        target,
+        command: res.command || '',
+        output: formattedOutput,
+        timestamp: new Date().toISOString()
+      };
+      if (sendBtn) sendBtn.disabled = false;
+    }
   }
 }
 

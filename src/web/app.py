@@ -4,17 +4,24 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime, timezone
+import json
 import math
 import os
 from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Iterator, Literal, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel, Field
 
 from src.agents.advisor_agent import SecurityAdvisorAgent
@@ -35,6 +42,7 @@ from src.core.llm_client import OmniRouteClient
 from src.core.memory import KnowledgeBase
 from src.core.notifier import WebhookNotifier
 from src.core.policy import PolicyGate, SuppressionStore
+from src.core.progress_tracker import AnalysisProgressTracker
 from src.core.scheduler import MIN_INTERVAL_MINUTES, ScanScheduler, ScheduleRecord
 from src.core.security_guard import SecurityGuard, SecurityGuardError
 from src.reporting.analytics import SecurityAnalytics
@@ -71,9 +79,11 @@ DEFAULT_RATE_LIMIT_WINDOW_SECONDS: int = 60
 HEAVY_RATE_LIMIT_PATHS: frozenset[str] = frozenset(
     {
         "/api/analyze",
+        "/api/analyze/start",
         "/api/run",
         "/api/jobs/run",
         "/api/reports/import",
+        "/api/reports/import/start",
         "/api/auth/login",
         "/api/chat",
     }
@@ -387,6 +397,7 @@ def create_app(
         audit_logger=AuditLogger(db_path=audit_path),
         max_workers=2,
     )
+    progress_tracker = AnalysisProgressTracker(max_workers=2)
     scheduler = ScanScheduler(
         db_path=schedules_path,
         job_manager=job_manager,
@@ -1145,11 +1156,32 @@ def create_app(
         )
         return diff_result
 
-    @application.post("/api/reports/import")
-    def import_security_report(request: ReportImportRequest) -> dict[str, Any]:
+    def _execute_report_analysis_pipeline(
+        request: ReportImportRequest,
+        *,
+        progress_cb: Callable[[int, str, int, str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Run the 5-stage report analysis pipeline with optional live progress callbacks."""
         audit_logger, knowledge_base, _ = _get_services()
         chat_store = _get_chat_store()
         guard = SecurityGuard()
+        clean_filename = Path(request.filename).name or "uploaded_report"
+
+        def _notify(stage_idx: int, stage_name: str, pct: int, msg: str) -> None:
+            if progress_cb is not None:
+                progress_cb(stage_idx, stage_name, pct, msg)
+
+        # Stage 1: File size, ALLOWED_TARGETS scope, and XXE/security guard checks
+        _notify(
+            1,
+            "Dosya & XXE/Güvenlik Doğrulama",
+            15,
+            "Dosya boyutu, kapsam (ALLOWED_TARGETS) ve XXE güvenlik kontrolleri yapılıyor...",
+        )
+        try:
+            guard.check_size_limit(request.content, label=clean_filename)
+        except SecurityGuardError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if request.target_scope and request.target_scope.strip():
             try:
@@ -1160,10 +1192,17 @@ def create_app(
                     action="report_import_scope",
                     target=request.target_scope.strip(),
                     status="BLOCKED",
-                    details={"error": str(exc), "filename": request.filename},
+                    details={"error": str(exc), "filename": clean_filename},
                 )
                 raise HTTPException(status_code=403, detail=str(exc)) from exc
 
+        # Stage 2: SecurityReportImporter (XXE-safe XML / JSON parse & deduplication)
+        _notify(
+            2,
+            "Importer Ajanı",
+            35,
+            f"'{clean_filename}' dosyası güvenli biçimde ayrıştırılıyor ve tekilleştiriliyor...",
+        )
         importer = SecurityReportImporter(audit_logger=audit_logger, security_guard=guard)
         import_result = importer.import_content(request.content, request.filename)
         if not import_result.success:
@@ -1174,7 +1213,13 @@ def create_app(
 
         client = llm_client or OmniRouteClient(audit_logger=audit_logger)
 
-        # 1. VerificationAgent (fast tier + KnowledgeBase persistence)
+        # Stage 3: VerificationAgent (fast tier + False-Positive filtering + KnowledgeBase)
+        _notify(
+            3,
+            "Verification & False-Positive Eleme",
+            55,
+            f"{len(import_result.findings)} bulgu doğrulanıyor ve yanlış pozitifler eleniyor...",
+        )
         verifier = VerificationAgent(
             llm_client=client,
             audit_logger=audit_logger,
@@ -1197,7 +1242,13 @@ def create_app(
             else:
                 risk_distribution["low"] += 1
 
-        # 2. SecurityAdvisorAgent (isolated with <untrusted_report_data> & secret redaction)
+        # Stage 4: Threat/Remediation & LLM Analysis (isolated <untrusted_report_data>)
+        _notify(
+            4,
+            "Threat/Remediation & LLM Analizi",
+            80,
+            f"{len(verified_findings)} doğrulanmış bulgu için tehdit senaryosu, çözüm önerisi ve LLM değerlendirmesi üretiliyor...",
+        )
         advisor = SecurityAdvisorAgent(
             llm_client=client,
             audit_logger=audit_logger,
@@ -1208,13 +1259,26 @@ def create_app(
         advisor_result = advisor.execute(
             {
                 "question": (
-                    f"İçe aktarılan '{Path(request.filename).name}' güvenlik raporundaki "
+                    f"İçe aktarılan '{clean_filename}' güvenlik raporundaki "
                     f"{len(verified_findings)} bulguyu risk önceliğine göre değerlendir, "
                     f"kök nedenleri ve güvenli doğrulama/sertleştirme adımlarını özetle."
                 ),
                 "tool_output": import_result.raw_output,
                 "session_id": request.session_id,
             }
+        )
+
+        # Stage 5: Quality Gate (PASS/FAIL) & Markdown Report Generation
+        _notify(
+            5,
+            "Quality Gate & Rapor Oluşturma",
+            95,
+            "Kalite Kapısı (Quality Gate PASS/FAIL) değerlendiriliyor ve rapor kaydediliyor...",
+        )
+        quality_gate_result = active_policy_gate.evaluate_findings(
+            verified_findings,
+            suppression_store=suppression_store,
+            default_target=clean_filename,
         )
 
         saved_report_filename: str | None = None
@@ -1226,8 +1290,8 @@ def create_app(
             )
             rep_res = reporter.execute(
                 {
-                    "target": Path(request.filename).name,
-                    "task": f"Imported Report Analysis ({Path(request.filename).name})",
+                    "target": clean_filename,
+                    "task": f"Imported Report Analysis ({clean_filename})",
                     "findings": ver_result.findings,
                     "executed_agents": [
                         importer.name,
@@ -1236,6 +1300,8 @@ def create_app(
                         reporter.name,
                     ],
                     "llm_verification_summary": advisor_result.summary,
+                    "policy_gate": active_policy_gate,
+                    "suppression_store": suppression_store,
                     "output_dir": str(reports_path),
                 }
             )
@@ -1244,7 +1310,7 @@ def create_app(
 
         return {
             "status": "SUCCESS",
-            "filename": Path(request.filename).name,
+            "filename": clean_filename,
             "import_summary": importer.last_import_summary,
             "risk_distribution": risk_distribution,
             "verified_count": len(verified_findings),
@@ -1252,7 +1318,98 @@ def create_app(
             "assessment_report": advisor_result.summary,
             "rag_hits": advisor_result.metadata.get("rag_hits", 0),
             "report_filename": saved_report_filename,
+            "quality_gate": quality_gate_result,
         }
+
+    def _start_tracked_analysis(request: ReportImportRequest) -> dict[str, Any]:
+        clean_filename = Path(request.filename).name or "uploaded_report"
+
+        def _worker(
+            _job_id: str,
+            progress_cb: Callable[[int, str, int, str], None],
+        ) -> dict[str, Any]:
+            return _execute_report_analysis_pipeline(request, progress_cb=progress_cb)
+
+        def _sanitize_exc(exc: Exception) -> tuple[str, int]:
+            if isinstance(exc, HTTPException):
+                return (_sanitize_error_detail(exc.detail), int(exc.status_code))
+            if isinstance(exc, SecurityGuardError):
+                return (_sanitize_error_detail(str(exc)), 400)
+            return ("Rapor analizi sırasında beklenmeyen bir hata oluştu.", 500)
+
+        snapshot = progress_tracker.submit_job(
+            filename=clean_filename,
+            worker_fn=_worker,
+            error_sanitizer=_sanitize_exc,
+        )
+        job_id = snapshot["job_id"]
+        return {
+            **snapshot,
+            "status_url": f"/api/analyze/status/{job_id}",
+            "stream_url": f"/api/analyze/stream/{job_id}",
+        }
+
+    @application.post("/api/reports/import")
+    def import_security_report(request: ReportImportRequest) -> dict[str, Any]:
+        return _execute_report_analysis_pipeline(request)
+
+    @application.post("/api/analyze")
+    def analyze_security_report_sync(request: ReportImportRequest) -> dict[str, Any]:
+        """Backward-compatible synchronous report analysis endpoint."""
+        return _execute_report_analysis_pipeline(request)
+
+    @application.post("/api/analyze/start", status_code=202)
+    def start_analysis_with_progress(request: ReportImportRequest) -> dict[str, Any]:
+        """Start report analysis asynchronously with 5-stage live progress tracking."""
+        return _start_tracked_analysis(request)
+
+    @application.post("/api/reports/import/start", status_code=202)
+    def start_import_with_progress(request: ReportImportRequest) -> dict[str, Any]:
+        """Alias for starting tracked report import analysis."""
+        return _start_tracked_analysis(request)
+
+    @application.get("/api/analyze/status/{job_id}")
+    def get_analysis_progress_status(job_id: str) -> dict[str, Any]:
+        """Lightweight polling endpoint returning current stage, percent, and final result."""
+        snapshot = progress_tracker.get_job(job_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="Analiz görevi bulunamadı.")
+        return snapshot
+
+    @application.get("/api/analyze/stream/{job_id}")
+    def stream_analysis_progress(job_id: str) -> StreamingResponse:
+        """Server-Sent Events (SSE) stream pushing real-time stage and percentage updates."""
+        if progress_tracker.get_job(job_id) is None:
+            raise HTTPException(status_code=404, detail="Analiz görevi bulunamadı.")
+
+        def _event_generator() -> Iterator[str]:
+            for event_type, payload in progress_tracker.iter_updates(job_id):
+                if payload is None:
+                    continue
+                if event_type == "heartbeat":
+                    hb_payload = {
+                        "job_id": payload["job_id"],
+                        "status": payload["status"],
+                        "percent": payload["percent"],
+                        "stage_index": payload["stage_index"],
+                        "total_stages": payload["total_stages"],
+                        "stage_name": payload["stage_name"],
+                        "message": payload["message"],
+                        "elapsed_seconds": payload["elapsed_seconds"],
+                    }
+                    yield f"event: progress\ndata: {json.dumps(hb_payload, ensure_ascii=False)}\n\n"
+                else:
+                    yield f"event: {event_type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @application.get("/api/reports/{report_name:path}/pdf")
     def export_report_pdf(report_name: str) -> Response:

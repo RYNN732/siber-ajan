@@ -555,6 +555,172 @@
     .diff-card.new { border-color: rgba(239, 68, 68, 0.45); }
     .diff-card.persistent { border-color: rgba(245, 158, 11, 0.45); }
 
+    .progress-card {
+      margin-top: 16px;
+      padding: 16px 18px;
+      background: var(--bg-card);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 10px;
+    }
+
+    .progress-card.completed {
+      border-color: rgba(34, 197, 94, 0.5);
+    }
+
+    .progress-card.failed {
+      border-color: rgba(239, 68, 68, 0.55);
+    }
+
+    .progress-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .progress-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 600;
+      font-size: 0.94rem;
+    }
+
+    .progress-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7);
+      animation: progressPulse 1.4s infinite;
+      flex-shrink: 0;
+    }
+
+    .progress-card.completed .progress-dot {
+      background: #22c55e;
+      animation: none;
+      box-shadow: none;
+    }
+
+    .progress-card.failed .progress-dot {
+      background: #ef4444;
+      animation: none;
+      box-shadow: none;
+    }
+
+    @keyframes progressPulse {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(56, 189, 248, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+
+    .progress-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.84rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-timer {
+      color: var(--text-muted);
+      background: rgba(148, 163, 184, 0.12);
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+
+    .progress-percent {
+      font-weight: 700;
+      color: #7dd3fc;
+      min-width: 40px;
+      text-align: right;
+    }
+
+    .progress-card.completed .progress-percent {
+      color: #86efac;
+    }
+
+    .progress-card.failed .progress-percent {
+      color: #fca5a5;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      background: rgba(148, 163, 184, 0.15);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0284c7, #38bdf8, #818cf8);
+      transition: width 0.35s ease, background 0.3s ease;
+    }
+
+    .progress-card.completed .progress-fill {
+      background: linear-gradient(90deg, #16a34a, #22c55e);
+    }
+
+    .progress-card.failed .progress-fill {
+      background: linear-gradient(90deg, #dc2626, #ef4444);
+    }
+
+    .progress-message {
+      font-size: 0.86rem;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+    }
+
+    .progress-steps {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    @media (max-width: 820px) {
+      .progress-steps {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .progress-step-chip {
+      font-size: 0.76rem;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.55);
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
+    }
+
+    .progress-step-chip.active {
+      border-color: rgba(56, 189, 248, 0.7);
+      background: rgba(56, 189, 248, 0.14);
+      color: #e0f2fe;
+      font-weight: 600;
+    }
+
+    .progress-step-chip.done {
+      border-color: rgba(34, 197, 94, 0.5);
+      background: rgba(34, 197, 94, 0.12);
+      color: #86efac;
+    }
+
+    .progress-step-chip.failed {
+      border-color: rgba(239, 68, 68, 0.6);
+      background: rgba(239, 68, 68, 0.14);
+      color: #fca5a5;
+    }
+
     .diff-card .num {
       font-size: 1.5rem;
       font-weight: 700;
@@ -800,6 +966,31 @@
         </div>
         <button type="submit" class="btn" id="import-submit-btn">Raporu Yükle ve Analiz Et</button>
       </form>
+
+      <div id="import-progress-card" class="progress-card" style="display:none;" aria-live="polite">
+        <div class="progress-header">
+          <div class="progress-title-wrap">
+            <span class="progress-dot" aria-hidden="true"></span>
+            <span id="import-progress-stage">Analiz başlatılıyor...</span>
+          </div>
+          <div class="progress-meta">
+            <span id="import-progress-timer" class="progress-timer">0.0 sn</span>
+            <span id="import-progress-percent" class="progress-percent">0%</span>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div id="import-progress-bar" class="progress-fill"></div>
+        </div>
+        <div id="import-progress-message" class="progress-message">Dosya hazırlanıyor...</div>
+        <div class="progress-steps" id="import-progress-steps">
+          <div class="progress-step-chip" data-stage="1">1. Dosya &amp; XXE Doğrulama</div>
+          <div class="progress-step-chip" data-stage="2">2. Importer Ajanı</div>
+          <div class="progress-step-chip" data-stage="3">3. Verification &amp; FP Eleme</div>
+          <div class="progress-step-chip" data-stage="4">4. Threat &amp; LLM Analizi</div>
+          <div class="progress-step-chip" data-stage="5">5. Quality Gate &amp; Rapor</div>
+        </div>
+      </div>
+
       <div id="import-alert" class="alert"></div>
 
       <div id="import-results" style="display:none; margin-top:20px;">
@@ -815,6 +1006,10 @@
           <div class="stat-card">
             <div class="stat-label">Low / Info</div>
             <div class="stat-value" id="imp-low" style="color:#7dd3fc;">0</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-label">Quality Gate</div>
+            <div class="stat-value" id="imp-quality-gate" style="font-size:1.2rem;">-</div>
           </div>
         </div>
 
@@ -1763,6 +1958,141 @@
       }
     }
 
+    let activeImportEventSource = null;
+    let activeImportPollTimer = null;
+    let activeImportClockTimer = null;
+
+    function cleanupImportTracking() {
+      if (activeImportEventSource) {
+        try {
+          activeImportEventSource.close();
+        } catch (_e) {
+          // ignore close errors
+        }
+        activeImportEventSource = null;
+      }
+      if (activeImportPollTimer) {
+        clearInterval(activeImportPollTimer);
+        activeImportPollTimer = null;
+      }
+      if (activeImportClockTimer) {
+        clearInterval(activeImportClockTimer);
+        activeImportClockTimer = null;
+      }
+    }
+
+    function updateImportProgressUI(payload) {
+      const card = document.getElementById("import-progress-card");
+      const stageEl = document.getElementById("import-progress-stage");
+      const pctEl = document.getElementById("import-progress-percent");
+      const barEl = document.getElementById("import-progress-bar");
+      const msgEl = document.getElementById("import-progress-message");
+      const chips = document.querySelectorAll("#import-progress-steps .progress-step-chip");
+
+      const status = String(payload.status || "running").toLowerCase();
+      const pct = Math.max(0, Math.min(100, Number(payload.percent ?? 0)));
+      const stageIdx = Number(payload.stage_index ?? 0);
+      const totalStages = Number(payload.total_stages ?? 5);
+      const stageName = String(payload.stage_name || "İşleniyor...");
+      const message = String(payload.message || "");
+
+      card.style.display = "block";
+      card.classList.remove("completed", "failed");
+      if (status === "completed") {
+        card.classList.add("completed");
+        stageEl.textContent = "Analiz Tamamlandı";
+      } else if (status === "failed") {
+        card.classList.add("failed");
+        stageEl.textContent = "Analiz Hatası";
+      } else if (stageIdx > 0) {
+        stageEl.textContent = `Aşama ${stageIdx}/${totalStages}: ${stageName}`;
+      } else {
+        stageEl.textContent = stageName;
+      }
+
+      pctEl.textContent = `${pct}%`;
+      barEl.style.width = `${pct}%`;
+      msgEl.textContent = message;
+
+      chips.forEach((chip) => {
+        const chipNum = Number(chip.getAttribute("data-stage"));
+        chip.classList.remove("active", "done", "failed");
+        if (status === "completed") {
+          chip.classList.add("done");
+        } else if (status === "failed") {
+          if (chipNum < stageIdx) {
+            chip.classList.add("done");
+          } else if (chipNum === stageIdx || (stageIdx === 0 && chipNum === 1)) {
+            chip.classList.add("failed");
+          }
+        } else if (chipNum < stageIdx) {
+          chip.classList.add("done");
+        } else if (chipNum === stageIdx) {
+          chip.classList.add("active");
+        }
+      });
+    }
+
+    function renderImportResults(data) {
+      const alertBox = document.getElementById("import-alert");
+      const resultsBox = document.getElementById("import-results");
+      const dist = data.risk_distribution || {};
+      document.getElementById("imp-high").textContent = dist.high ?? 0;
+      document.getElementById("imp-medium").textContent = dist.medium ?? 0;
+      document.getElementById("imp-low").textContent = dist.low ?? 0;
+
+      const gateEl = document.getElementById("imp-quality-gate");
+      const gate = data.quality_gate || {};
+      const gateStatus = String(gate.status || "PASS").toUpperCase();
+      const suppressedCount = Number(gate.suppressed_count ?? 0);
+      const gatePillClass = gateStatus === "PASS" ? "pill-ok" : "pill-err";
+      const supText = suppressedCount > 0 ? ` (${suppressedCount} susturuldu)` : "";
+      gateEl.innerHTML = `<span class="pill ${gatePillClass}">${escapeHtml(gateStatus)}</span><span class="muted" style="font-size:0.78rem; margin-left:6px;">${escapeHtml(supText)}</span>`;
+
+      const tbody = document.getElementById("import-findings-tbody");
+      const findings = data.findings || [];
+      if (findings.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="muted">Rapor içinde açık bulgu tespit edilmedi.</td></tr>';
+      } else {
+        tbody.innerHTML = findings
+          .map((f) => {
+            const sev = String(f.severity || "low").toUpperCase();
+            const pill = sev === "HIGH" ? "pill-err" : sev === "MEDIUM" ? "pill-warn" : "pill-info";
+            const ruleCwe = f.cwe && f.cwe !== "N/A" ? `${f.rule_id} (${f.cwe})` : f.rule_id;
+            return `
+              <tr>
+                <td><span class="pill ${pill}">${escapeHtml(sev)}</span></td>
+                <td><code>${escapeHtml(ruleCwe)}</code></td>
+                <td>${escapeHtml(f.component || f.file || "-")}</td>
+                <td>${escapeHtml(f.message || "-")}</td>
+                <td>${escapeHtml(f.recommendation || "-")}</td>
+              </tr>`;
+          })
+          .join("");
+      }
+
+      document.getElementById("import-assessment-text").textContent = data.assessment_report || "";
+      resultsBox.style.display = "block";
+
+      const rtype = (data.import_summary && data.import_summary.report_type) || "report";
+      const importPdfBtn =
+        data.report_filename && data.report_filename.toLowerCase().endsWith(".md")
+          ? `<br/><a class="btn-secondary" style="margin-top:8px; text-decoration:none; border-color:var(--accent); color:#7dd3fc; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/pdf" download>PDF İndir (${escapeHtml(data.report_filename.replace(/\.md$/i, ".pdf"))})</a>`
+          : "";
+      const importSarifBtn =
+        data.report_filename && /\.(md|json)$/i.test(data.report_filename)
+          ? ` <a class="btn-secondary" style="margin-top:8px; margin-left:8px; text-decoration:none; border-color:var(--success); color:#86efac; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/sarif" download>SARIF İndir</a>`
+          : "";
+      alertBox.className = "alert show success";
+      alertBox.innerHTML =
+        `Rapor güvenli şekilde içe aktarıldı (${escapeHtml(rtype)}) — ${data.verified_count} tekil bulgu önceliklendirildi, Quality Gate: <strong>${escapeHtml(gateStatus)}</strong>` +
+        (data.report_filename ? ` ve '${escapeHtml(data.report_filename)}' olarak kaydedildi.` : ".") +
+        importPdfBtn +
+        importSarifBtn;
+      loadStatus();
+      loadReports();
+    }
+
     document.getElementById("import-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fileInput = document.getElementById("import-file");
@@ -1770,6 +2100,7 @@
       const btn = document.getElementById("import-submit-btn");
       const alertBox = document.getElementById("import-alert");
       const resultsBox = document.getElementById("import-results");
+      const timerEl = document.getElementById("import-progress-timer");
 
       if (!fileInput.files || fileInput.files.length === 0) {
         alertBox.className = "alert show error";
@@ -1777,15 +2108,102 @@
         return;
       }
 
+      cleanupImportTracking();
       const file = fileInput.files[0];
       btn.disabled = true;
-      btn.textContent = "Güvenli Ayrıştırılıyor...";
+      btn.textContent = "Analiz Devam Ediyor...";
       alertBox.className = "alert";
       resultsBox.style.display = "none";
 
+      const startedAtMs = performance.now();
+      timerEl.textContent = "0.0 sn";
+      updateImportProgressUI({
+        status: "running",
+        percent: 5,
+        stage_index: 1,
+        total_stages: 5,
+        stage_name: "Dosya & XXE/Güvenlik Doğrulama",
+        message: `'${file.name}' dosyası yükleniyor ve güvenlik kontrolünden geçiriliyor...`,
+      });
+
+      activeImportClockTimer = setInterval(() => {
+        const elapsed = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+        timerEl.textContent = `${elapsed} sn`;
+      }, 100);
+
+      let settled = false;
+      const finishJob = (finalPayload, isSuccess) => {
+        if (settled) return;
+        settled = true;
+        cleanupImportTracking();
+        const finalElapsed =
+          typeof finalPayload.elapsed_seconds === "number"
+            ? finalPayload.elapsed_seconds.toFixed(1)
+            : ((performance.now() - startedAtMs) / 1000).toFixed(1);
+        timerEl.textContent = `${finalElapsed} sn`;
+        updateImportProgressUI(finalPayload);
+
+        if (isSuccess && finalPayload.result) {
+          renderImportResults(finalPayload.result);
+        } else {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `Engellendi / Hata: ${finalPayload.error || finalPayload.message || "Rapor ayrıştırılamadı."}`;
+        }
+
+        btn.disabled = false;
+        btn.textContent = "Raporu Yükle ve Analiz Et";
+      };
+
+      const startPollingFallback = (jobId) => {
+        if (settled || activeImportPollTimer) return;
+        const pollOnce = async () => {
+          if (settled) return;
+          try {
+            const stRes = await fetch(`/api/analyze/status/${encodeURIComponent(jobId)}`);
+            if (!stRes.ok) {
+              const errBody = await stRes.json().catch(() => ({}));
+              finishJob(
+                {
+                  status: "failed",
+                  percent: 0,
+                  stage_index: 1,
+                  total_stages: 5,
+                  stage_name: "Hata",
+                  error: errBody.detail || "Analiz durumu sorgulanamadı.",
+                },
+                false
+              );
+              return;
+            }
+            const snap = await stRes.json();
+            if (snap.status === "completed") {
+              finishJob(snap, true);
+            } else if (snap.status === "failed") {
+              finishJob(snap, false);
+            } else {
+              updateImportProgressUI(snap);
+            }
+          } catch (pollErr) {
+            finishJob(
+              {
+                status: "failed",
+                percent: 0,
+                stage_index: 1,
+                total_stages: 5,
+                stage_name: "Bağlantı Hatası",
+                error: `İlerleme takibi kesildi: ${pollErr.message}`,
+              },
+              false
+            );
+          }
+        };
+        pollOnce();
+        activeImportPollTimer = setInterval(pollOnce, 400);
+      };
+
       try {
         const content = await file.text();
-        const res = await fetch("/api/reports/import", {
+        const startRes = await fetch("/api/analyze/start", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1794,64 +2212,83 @@
             target_scope: scopeVal,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          alertBox.className = "alert show error";
-          alertBox.textContent = `Engellendi / Hata: ${data.detail || "Rapor ayrıştırılamadı."}`;
+        const startData = await startRes.json().catch(() => ({}));
+        if (!startRes.ok || !startData.job_id) {
+          finishJob(
+            {
+              status: "failed",
+              percent: 0,
+              stage_index: 1,
+              total_stages: 5,
+              stage_name: "Doğrulama Hatası",
+              error: startData.detail || "Analiz başlatılamadı.",
+            },
+            false
+          );
+          return;
+        }
+
+        const jobId = startData.job_id;
+        updateImportProgressUI(startData);
+
+        if (typeof EventSource !== "undefined") {
+          const es = new EventSource(`/api/analyze/stream/${encodeURIComponent(jobId)}`);
+          activeImportEventSource = es;
+
+          es.addEventListener("progress", (evt) => {
+            if (settled) return;
+            try {
+              const payload = JSON.parse(evt.data);
+              updateImportProgressUI(payload);
+            } catch (_e) {
+              // ignore malformed progress frame
+            }
+          });
+
+          es.addEventListener("done", (evt) => {
+            try {
+              const payload = JSON.parse(evt.data);
+              finishJob(payload, true);
+            } catch (_e) {
+              startPollingFallback(jobId);
+            }
+          });
+
+          es.addEventListener("error", (evt) => {
+            if (evt && evt.data) {
+              try {
+                const payload = JSON.parse(evt.data);
+                finishJob(payload, false);
+                return;
+              } catch (_e) {
+                // fall through to polling
+              }
+            }
+            if (!settled) {
+              try {
+                es.close();
+              } catch (_e) {
+                // ignore
+              }
+              activeImportEventSource = null;
+              startPollingFallback(jobId);
+            }
+          });
         } else {
-          const dist = data.risk_distribution || {};
-          document.getElementById("imp-high").textContent = dist.high ?? 0;
-          document.getElementById("imp-medium").textContent = dist.medium ?? 0;
-          document.getElementById("imp-low").textContent = dist.low ?? 0;
-
-          const tbody = document.getElementById("import-findings-tbody");
-          const findings = data.findings || [];
-          if (findings.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="5" class="muted">Rapor içinde açık bulgu tespit edilmedi.</td></tr>';
-          } else {
-            tbody.innerHTML = findings
-              .map((f) => {
-                const sev = String(f.severity || "low").toUpperCase();
-                const pill = sev === "HIGH" ? "pill-err" : sev === "MEDIUM" ? "pill-warn" : "pill-info";
-                const ruleCwe = f.cwe && f.cwe !== "N/A" ? `${f.rule_id} (${f.cwe})` : f.rule_id;
-                return `
-                  <tr>
-                    <td><span class="pill ${pill}">${escapeHtml(sev)}</span></td>
-                    <td><code>${escapeHtml(ruleCwe)}</code></td>
-                    <td>${escapeHtml(f.component || f.file || "-")}</td>
-                    <td>${escapeHtml(f.message || "-")}</td>
-                    <td>${escapeHtml(f.recommendation || "-")}</td>
-                  </tr>`;
-              })
-              .join("");
-          }
-
-          document.getElementById("import-assessment-text").textContent = data.assessment_report || "";
-          resultsBox.style.display = "block";
-
-          const rtype = (data.import_summary && data.import_summary.report_type) || "report";
-          const importPdfBtn =
-            data.report_filename && data.report_filename.toLowerCase().endsWith(".md")
-              ? `<br/><a class="btn-secondary" style="margin-top:8px; text-decoration:none; border-color:var(--accent); color:#7dd3fc; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/pdf" download>PDF İndir (${escapeHtml(data.report_filename.replace(/\.md$/i, ".pdf"))})</a>`
-              : "";
-          const importSarifBtn =
-            data.report_filename && /\.(md|json)$/i.test(data.report_filename)
-              ? ` <a class="btn-secondary" style="margin-top:8px; margin-left:8px; text-decoration:none; border-color:var(--success); color:#86efac; display:inline-block;" href="/api/reports/${encodeURIComponent(data.report_filename)}/sarif" download>SARIF İndir</a>`
-              : "";
-          alertBox.className = "alert show success";
-          alertBox.innerHTML =
-            `Rapor güvenli şekilde içe aktarıldı (${escapeHtml(rtype)}) — ${data.verified_count} tekil bulgu önceliklendirildi` +
-            (data.report_filename ? ` ve '${escapeHtml(data.report_filename)}' olarak kaydedildi.` : ".") +
-            importPdfBtn +
-            importSarifBtn;
-          loadStatus();
+          startPollingFallback(jobId);
         }
       } catch (err) {
-        alertBox.className = "alert show error";
-        alertBox.textContent = `İstek hatası: ${err.message}`;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Raporu Yükle ve Analiz Et";
+        finishJob(
+          {
+            status: "failed",
+            percent: 0,
+            stage_index: 1,
+            total_stages: 5,
+            stage_name: "İstek Hatası",
+            error: `İstek hatası: ${err.message}`,
+          },
+          false
+        );
       }
     });
 

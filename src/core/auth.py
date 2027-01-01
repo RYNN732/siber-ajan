@@ -109,7 +109,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
     if norm_path in {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/logout"}:
         return True
 
-    # Viewer: read-only access to reports, diff, memory, audit, jobs, schedules, policy, suppressions, analytics
+    # Viewer: read-only access to reports, diff, memory, audit, jobs, schedules, policy, suppressions, analytics, progress status
     viewer_allowed = norm_method == "GET" and (
         norm_path == "/api/status"
         or norm_path == "/api/reports"
@@ -120,6 +120,8 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
         or norm_path.startswith("/api/audit/")
         or norm_path == "/api/jobs"
         or norm_path.startswith("/api/jobs/")
+        or norm_path.startswith("/api/analyze/status/")
+        or norm_path.startswith("/api/analyze/stream/")
         or norm_path == "/api/schedules"
         or norm_path.startswith("/api/schedules/")
         or norm_path == "/api/analytics/summary"
@@ -140,7 +142,9 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
                 "/api/run",
                 "/api/jobs/run",
                 "/api/analyze",
+                "/api/analyze/start",
                 "/api/reports/import",
+                "/api/reports/import/start",
                 "/api/chat",
             }
             or (

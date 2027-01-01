@@ -6,19 +6,36 @@ import os
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from openai import OpenAI
+import httpx
+from openai import OpenAI, Timeout as OpenAITimeout
 
 from src.core.audit import AuditLogger
 
 ModelTier = Literal["fast", "strong"]
 DEFAULT_MAX_TOKENS = 8192
-DEFAULT_TIMEOUT_SECONDS = 45.0
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
+DEFAULT_READ_TIMEOUT_SECONDS = 90.0
+DEFAULT_TIMEOUT_SECONDS = DEFAULT_READ_TIMEOUT_SECONDS
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash"
 DEFAULT_GEMINI_VISION_FALLBACKS: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
     "gemini-flash-latest",
 )
+
+
+def is_timeout_error(exc: BaseException) -> bool:
+    """Return True if *exc* represents a network/LLM connect or read timeout."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return True
+    cls_name = type(exc).__name__.lower()
+    if "timeout" in cls_name:
+        return True
+    status_code = getattr(exc, "status_code", None)
+    if status_code in {408, 504}:
+        return True
+    msg = str(exc).lower()
+    return "timed out" in msg or "timeout" in msg
 
 
 def _extract_token_usage(response: Any) -> dict[str, int]:
@@ -167,16 +184,30 @@ class OmniRouteClient:
             "total_tokens": 0,
         }
 
+        self.connect_timeout_seconds = min(
+            DEFAULT_CONNECT_TIMEOUT_SECONDS,
+            self.timeout_seconds,
+        )
+        self.http_timeout = OpenAITimeout(
+            self.timeout_seconds,
+            connect=self.connect_timeout_seconds,
+            read=self.timeout_seconds,
+            write=min(30.0, self.timeout_seconds),
+            pool=10.0,
+        )
+
         self.client = OpenAI(
             base_url=self.base_url,
             api_key=self.api_key,
-            timeout=self.timeout_seconds,
+            timeout=self.http_timeout,
+            max_retries=0,
         )
         self.gemini_client: Any = (
             OpenAI(
                 base_url=self.gemini_base_url,
                 api_key=self.gemini_api_key,
-                timeout=self.timeout_seconds,
+                timeout=self.http_timeout,
+                max_retries=0,
             )
             if self.gemini_api_key
             else None

@@ -54,7 +54,7 @@ from src.core.knowledge_manager import (
     KnowledgeBaseError,
     KnowledgeManager,
 )
-from src.core.llm_client import OmniRouteClient
+from src.core.llm_client import OmniRouteClient, is_timeout_error
 from src.core.memory import KnowledgeBase
 from src.core.notifier import WebhookNotifier
 from src.core.policy import PolicyGate, SuppressionStore
@@ -81,6 +81,7 @@ from kali_router import router as kali_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
+APP_VERSION: str = "3.5.0"
 
 SECURITY_HEADERS: dict[str, str] = {
     "X-Content-Type-Options": "nosniff",
@@ -763,7 +764,7 @@ def create_app(
     @application.get("/api/health")
     def healthcheck() -> dict[str, str]:
         """Minimal unauthenticated healthcheck endpoint for Docker/load balancers."""
-        return {"status": "ok", "version": "3.2"}
+        return {"status": "ok", "version": APP_VERSION}
 
     @application.get("/api/auth/status")
     def get_auth_status(request: Request) -> dict[str, Any]:
@@ -1247,7 +1248,7 @@ def create_app(
                 f"- **Tarih:** {timestamp_str}\n"
                 f"- **Hedef:** `{safe_target}`\n"
                 f"- **Görev Alan Uzmanlar:** {specialists_line}\n"
-                f"- **Üretici:** Siber Ajan v3.3\n\n"
+                f"- **Üretici:** Siber Ajan v{APP_VERSION}\n\n"
                 f"---\n\n"
                 f"{safe_content}\n"
             )
@@ -1323,7 +1324,7 @@ def create_app(
     </div>
     <div class="content">{escaped_prose}</div>
     <div class="footer">
-      <span>Siber Ajan v3.3 — Savunma &amp; Pentest Raporu</span>
+      <span>Siber Ajan v{APP_VERSION} — Savunma &amp; Pentest Raporu</span>
       <span>Gizli anahtarlar otomatik maskelenmiştir</span>
     </div>
   </div>
@@ -2062,6 +2063,32 @@ def create_app(
             )
         except (ValueError, AttachmentError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            if is_timeout_error(exc):
+                audit_logger.log_event(
+                    agent_name="orchestrator",
+                    action="orchestrate_task",
+                    target=f"chat:{request.session_id}",
+                    status="TIMEOUT",
+                    details={"error_type": type(exc).__name__},
+                )
+                raise HTTPException(
+                    status_code=504,
+                    detail="Uzman ajan LLM yanıt süresi aşıldı (zaman aşımı). Lütfen tekrar deneyin veya daha hızlı bir model seçin.",
+                ) from exc
+            audit_logger.log_event(
+                agent_name="orchestrator",
+                action="orchestrate_task",
+                target=f"chat:{request.session_id}",
+                status="FAILED",
+                details={"error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Uzman ajan analizi sırasında LLM sunucusundan yanıt alınamadı.",
+            ) from exc
+        finally:
+            orchestrator = None
 
     @application.post("/api/attachments/parse")
     async def parse_attachments_endpoint(
@@ -2174,6 +2201,32 @@ def create_app(
             )
         except AttachmentError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            if is_timeout_error(exc):
+                audit_logger.log_event(
+                    agent_name="security_advisor",
+                    action="advisor_chat",
+                    target=f"chat:{request.session_id}",
+                    status="TIMEOUT",
+                    details={"error_type": type(exc).__name__},
+                )
+                raise HTTPException(
+                    status_code=504,
+                    detail="Danışman LLM yanıt süresi aşıldı (zaman aşımı). Lütfen tekrar deneyin.",
+                ) from exc
+            audit_logger.log_event(
+                agent_name="security_advisor",
+                action="advisor_chat",
+                target=f"chat:{request.session_id}",
+                status="FAILED",
+                details={"error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Danışman LLM sunucusundan yanıt alınamadı.",
+            ) from exc
+        finally:
+            advisor = None
 
         if result.status != "SUCCESS":
             raise HTTPException(status_code=500, detail=result.summary)
@@ -2256,6 +2309,18 @@ def create_app(
         except (ValueError, AttachmentError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
+            if is_timeout_error(exc):
+                audit_logger.log_event(
+                    agent_name="free_chat",
+                    action="free_chat_turn",
+                    target=f"free_chat:{request.session_id}",
+                    status="TIMEOUT",
+                    details={"error_type": type(exc).__name__},
+                )
+                raise HTTPException(
+                    status_code=504,
+                    detail="LLM yanıt süresi aşıldı (zaman aşımı). Lütfen tekrar deneyin veya daha hızlı bir model seçin.",
+                ) from exc
             audit_logger.log_event(
                 agent_name="free_chat",
                 action="free_chat_turn",
@@ -2267,6 +2332,8 @@ def create_app(
                 status_code=502,
                 detail="LLM sunucusundan yanıt alınamadı. Lütfen model veya bağlantıyı kontrol edin.",
             ) from exc
+        finally:
+            service = None
 
     @application.get("/api/chat/history")
     def get_chat_history(

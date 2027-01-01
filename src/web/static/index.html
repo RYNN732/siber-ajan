@@ -1433,7 +1433,15 @@
           </div>
           <div id="chat-attach-chips" class="attach-chips"></div>
         </div>
-        <button type="submit" class="btn" id="chat-submit-btn">Danışmana Sor</button>
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <button type="submit" class="btn" id="chat-submit-btn">Danışmana Sor</button>
+          <button
+            type="button"
+            class="btn-secondary"
+            id="cancelChatBtn"
+            style="display:none; background:rgba(239,68,68,0.16); border-color:rgba(239,68,68,0.65); color:#fca5a5;"
+          >İptal Et</button>
+        </div>
       </form>
       <div id="chat-alert" class="alert"></div>
     </section>
@@ -1489,8 +1497,14 @@
           </div>
           <div id="free-attach-chips" class="attach-chips"></div>
         </div>
-        <div style="display:flex; gap:10px; align-items:center;">
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
           <button type="submit" class="btn" id="free-chat-submit-btn">Gönder</button>
+          <button
+            type="button"
+            class="btn-secondary"
+            id="cancelFreeChatBtn"
+            style="display:none; background:rgba(239,68,68,0.16); border-color:rgba(239,68,68,0.65); color:#fca5a5;"
+          >İptal Et</button>
           <span id="free-chat-session-label" class="muted"></span>
         </div>
       </form>
@@ -2846,9 +2860,25 @@
       }
     });
 
+    const FRONTEND_CHAT_TIMEOUT_MS = 120000;
+    let activeChatAbortController = null;
+    let activeChatAbortedByUser = false;
+    let activeChatTimeoutHandle = null;
+
+    const cancelChatBtnEl = document.getElementById("cancelChatBtn");
+    if (cancelChatBtnEl) {
+      cancelChatBtnEl.addEventListener("click", () => {
+        if (activeChatAbortController) {
+          activeChatAbortedByUser = true;
+          activeChatAbortController.abort();
+        }
+      });
+    }
+
     document.getElementById("chat-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const btn = document.getElementById("chat-submit-btn");
+      const cancelBtn = document.getElementById("cancelChatBtn");
       const alertBox = document.getElementById("chat-alert");
       const question = document.getElementById("chat-question").value.trim();
       const toolOutput = document.getElementById("chat-tool-output").value.trim();
@@ -2861,8 +2891,24 @@
           document.getElementById("chat-orchestrator-toggle").checked
       );
 
+      if (activeChatAbortController) {
+        activeChatAbortedByUser = false;
+        activeChatAbortController.abort();
+      }
+      const controller = new AbortController();
+      activeChatAbortController = controller;
+      activeChatAbortedByUser = false;
+      activeChatTimeoutHandle = setTimeout(() => {
+        activeChatAbortedByUser = false;
+        controller.abort();
+      }, FRONTEND_CHAT_TIMEOUT_MS);
+
       btn.disabled = true;
       btn.textContent = useOrchestrator ? "Uzman Ajanlar Çalışıyor..." : "Analiz ediliyor...";
+      if (cancelBtn) {
+        cancelBtn.style.display = "inline-flex";
+        cancelBtn.disabled = false;
+      }
       alertBox.className = "alert";
 
       try {
@@ -2874,6 +2920,7 @@
           res = await fetch("/api/agents/orchestrate", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify({
               task: combinedTask,
               session_id: sessionId,
@@ -2887,6 +2934,7 @@
           res = await fetch("/api/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify({
               question,
               tool_output: toolOutput,
@@ -2897,7 +2945,7 @@
             }),
           });
         }
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           alertBox.className = "alert show error";
           alertBox.textContent = `Hata: ${data.detail || "Danışman yanıt üretemedi."}`;
@@ -2922,9 +2970,27 @@
           loadStatus();
         }
       } catch (err) {
-        alertBox.className = "alert show error";
-        alertBox.textContent = `İstek hatası: ${err.message}`;
+        if (err && err.name === "AbortError") {
+          alertBox.className = "alert show error";
+          alertBox.textContent = activeChatAbortedByUser
+            ? "İstek kullanıcı tarafından iptal edildi."
+            : "İstek zaman aşımına uğradı (120 sn). Lütfen tekrar deneyin veya daha hızlı bir model seçin.";
+        } else {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `İstek hatası: ${err.message}`;
+        }
       } finally {
+        if (activeChatTimeoutHandle) {
+          clearTimeout(activeChatTimeoutHandle);
+          activeChatTimeoutHandle = null;
+        }
+        if (activeChatAbortController === controller) {
+          activeChatAbortController = null;
+        }
+        activeChatAbortedByUser = false;
+        if (cancelBtn) {
+          cancelBtn.style.display = "none";
+        }
         btn.disabled = false;
         btn.textContent = "Danışmana Sor";
       }
@@ -3948,9 +4014,24 @@
       }
     }
 
+    let activeFreeChatAbortController = null;
+    let activeFreeChatAbortedByUser = false;
+    let activeFreeChatTimeoutHandle = null;
+
+    const cancelFreeChatBtnEl = document.getElementById("cancelFreeChatBtn");
+    if (cancelFreeChatBtnEl) {
+      cancelFreeChatBtnEl.addEventListener("click", () => {
+        if (activeFreeChatAbortController) {
+          activeFreeChatAbortedByUser = true;
+          activeFreeChatAbortController.abort();
+        }
+      });
+    }
+
     async function submitFreeChatMessage() {
       const inputEl = document.getElementById("free-chat-input");
       const btn = document.getElementById("free-chat-submit-btn");
+      const cancelBtn = document.getElementById("cancelFreeChatBtn");
       const alertBox = document.getElementById("free-chat-alert");
       const customModelInput = document.getElementById("free-chat-custom-model");
       const customModelVal = customModelInput ? (customModelInput.value || "").trim() : "";
@@ -3966,15 +4047,32 @@
         return;
       }
 
+      if (activeFreeChatAbortController) {
+        activeFreeChatAbortedByUser = false;
+        activeFreeChatAbortController.abort();
+      }
+      const controller = new AbortController();
+      activeFreeChatAbortController = controller;
+      activeFreeChatAbortedByUser = false;
+      activeFreeChatTimeoutHandle = setTimeout(() => {
+        activeFreeChatAbortedByUser = false;
+        controller.abort();
+      }, FRONTEND_CHAT_TIMEOUT_MS);
+
       const sessionId = getActiveFreeChatSessionId();
       btn.disabled = true;
       btn.textContent = "Yanıt bekleniyor...";
+      if (cancelBtn) {
+        cancelBtn.style.display = "inline-flex";
+        cancelBtn.disabled = false;
+      }
       alertBox.className = "alert";
 
       try {
         const res = await fetch("/api/chat/free", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({
             message,
             session_id: sessionId,
@@ -3998,9 +4096,27 @@
           loadStatus();
         }
       } catch (err) {
-        alertBox.className = "alert show error";
-        alertBox.textContent = `İstek hatası: ${err.message}`;
+        if (err && err.name === "AbortError") {
+          alertBox.className = "alert show error";
+          alertBox.textContent = activeFreeChatAbortedByUser
+            ? "İstek kullanıcı tarafından iptal edildi."
+            : "İstek zaman aşımına uğradı (120 sn). Lütfen tekrar deneyin veya daha hızlı bir model seçin.";
+        } else {
+          alertBox.className = "alert show error";
+          alertBox.textContent = `İstek hatası: ${err.message}`;
+        }
       } finally {
+        if (activeFreeChatTimeoutHandle) {
+          clearTimeout(activeFreeChatTimeoutHandle);
+          activeFreeChatTimeoutHandle = null;
+        }
+        if (activeFreeChatAbortController === controller) {
+          activeFreeChatAbortController = null;
+        }
+        activeFreeChatAbortedByUser = false;
+        if (cancelBtn) {
+          cancelBtn.style.display = "none";
+        }
         btn.disabled = false;
         btn.textContent = "Gönder";
       }

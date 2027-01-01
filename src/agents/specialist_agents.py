@@ -43,8 +43,8 @@ SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
             "sqli", "sql injection", "xss", "csrf", "ssrf", "idor", "lfi", "rfi",
             "file upload", "dosya yükleme", "web shell", "webshell", "rce",
             "reverse shell", "jwt", "oauth", "cookie", "cors", "csp", "clickjacking",
-            "zap", "owasp", "burp", "php", "flask", "django", "nginx", "apache",
-            "header", "endpoint", "login", "session",
+            "zap", "owasp", "juice shop", "nikto", "burp", "php", "flask", "django",
+            "nginx", "apache", "header", "endpoint", "login", "session",
         ],
         system_instruction=(
             "Sen kıdemli bir Web Uygulama ve API Güvenliği (AppSec) uzmanısın. "
@@ -103,11 +103,12 @@ SPECIALIST_PROFILES: tuple[SpecialistProfile, ...] = (
         domain="Windows & Active Directory Güvenliği",
         description="Windows yetki analizi, Kerberos/LDAP/ADCS, GPO, Unquoted Service Path ve PowerShell güvenliği.",
         keywords=[
-            "windows", "active directory", "ad", "kerberos", "ldap", "ntlm", "gpo",
-            "powershell", "ps1", "whoami", "unquoted", "alwaysinstallelevated",
-            "bloodhound", "domain controller", "dc", "smb signing", "winrm", "wmi",
-            "registry", "regedit", "scheduled task", "sysmon", "event log", "4624",
-            "4625", "adcs", "mimikatz", "lsass", "defender", "amsi",
+            "windows", "active directory", "kerberos", "ldap", "ldaps", "ntlm", "ntlmv2",
+            "gpo", "powershell", "ps1", "whoami /priv", "unquoted service",
+            "alwaysinstallelevated", "bloodhound", "domain controller", "smb",
+            "smb signing", "winrm", "wmi", "regedit", "sysvol", "krbtgt", "responder",
+            "sysmon", "event id 4624", "event id 4625", "adcs", "mimikatz", "lsass",
+            "amsi", "kerberoasting", "as-rep", "netlogon",
         ],
         system_instruction=(
             "Sen kıdemli bir Windows ve Active Directory Güvenliği uzmanısın. "

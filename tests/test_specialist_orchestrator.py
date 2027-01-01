@@ -106,6 +106,22 @@ class TestSpecialistRegistryUnit:
         assert "verification_reporting" not in chosen_ids
         assert len(sel) == 2
 
+    def test_web_only_juice_shop_cors_nikto_api_users_does_not_trigger_windows_ad(
+        self,
+    ) -> None:
+        reg = SpecialistAgentRegistry()
+        sel, mode = reg.route_specialists(
+            task=(
+                "OWASP Juice Shop hedefinde Nikto taraması, CORS yanlış yapılandırması, "
+                "admin policy/users kontrolü ve /api/Users endpoint analizi yap."
+            )
+        )
+        assert mode == "auto"
+        chosen_ids = {s["profile"].id for s in sel}
+        assert "web_security" in chosen_ids
+        assert "windows_ad" not in chosen_ids
+        assert len(sel) == 1
+
 
 class TestSpecialistOrchestratorApiAndRbac:
     """End-to-end API tests for GET /api/agents, POST /api/agents/orchestrate, RBAC, and Free Chat isolation."""

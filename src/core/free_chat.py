@@ -160,7 +160,24 @@ class FreeChatService:
         active_system_prompt = custom_prompt or DEFAULT_FREE_CHAT_SYSTEM_PROMPT
         explicit_model = str(model or "").strip()
         env_free_model = os.getenv("FREE_CHAT_MODEL", "").strip()
-        chosen_model = explicit_model or env_free_model or None
+        primary_model = explicit_model or env_free_model or resolve_free_chat_default_model(self.llm_client)
+
+        # Build deduplicated candidate chain: primary -> FALLBACK_MODELS -> STRONG/FAST fallback
+        candidate_models: list[str] = []
+        raw_fallbacks = list(getattr(self.llm_client, "fallback_models", []) or [])
+        if not raw_fallbacks:
+            env_fb = os.getenv("FALLBACK_MODELS", "").strip()
+            if env_fb:
+                raw_fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()]
+        for cand in (
+            primary_model,
+            *raw_fallbacks,
+            str(getattr(self.llm_client, "strong_model", "") or "").strip(),
+            str(getattr(self.llm_client, "fast_model", "") or "").strip(),
+        ):
+            if cand and cand not in candidate_models:
+                candidate_models.append(cand)
+
         limit = max(
             1,
             min(30, int(history_limit or self.default_history_limit)),
@@ -180,22 +197,69 @@ class FreeChatService:
                 }
             )
 
-        chat_kwargs: dict[str, Any] = {
-            "system_prompt": active_system_prompt,
-            "user_prompt": clean_message,
-            "model": chosen_model,
-            "tier": None if chosen_model else "strong",
-            "agent_name": "free_chat",
-            "target": f"free_chat:{norm_session}",
-        }
-        if history_messages:
-            chat_kwargs["history_messages"] = history_messages
+        tried_models: set[str] = set()
+        answer = ""
+        selected_model = primary_model
+        fallback_used = False
+        last_error: Exception | None = None
 
-        answer = self.llm_client.chat(**chat_kwargs).strip()
-        selected_model = str(
-            getattr(self.llm_client, "last_model", "") or chosen_model or "auto"
-        )
-        fallback_used = bool(getattr(self.llm_client, "last_fallback_used", False))
+        for candidate in candidate_models:
+            if candidate in tried_models:
+                continue
+            chat_kwargs: dict[str, Any] = {
+                "system_prompt": active_system_prompt,
+                "user_prompt": clean_message,
+                "model": candidate,
+                "tier": None,
+                "agent_name": "free_chat",
+                "target": f"free_chat:{norm_session}",
+            }
+            if history_messages:
+                chat_kwargs["history_messages"] = history_messages
+
+            try:
+                raw_reply = self.llm_client.chat(**chat_kwargs)
+                for attempted in getattr(self.llm_client, "last_attempted_models", []) or [candidate]:
+                    tried_models.add(str(attempted))
+                tried_models.add(candidate)
+
+                cleaned_reply = str(raw_reply or "").strip()
+                if cleaned_reply:
+                    answer = cleaned_reply
+                    selected_model = str(
+                        getattr(self.llm_client, "last_model", "") or candidate
+                    )
+                    fallback_used = (selected_model != primary_model) or bool(
+                        getattr(self.llm_client, "last_fallback_used", False)
+                    )
+                    break
+
+                last_error = RuntimeError(f"Model '{candidate}' boş yanıt döndürdü.")
+            except Exception as exc:
+                last_error = exc
+                for attempted in getattr(self.llm_client, "last_attempted_models", []) or [candidate]:
+                    tried_models.add(str(attempted))
+                tried_models.add(candidate)
+
+            remaining = [m for m in candidate_models if m not in tried_models]
+            if remaining and self.audit_logger is not None:
+                self.audit_logger.log_event(
+                    agent_name="free_chat",
+                    action="free_chat_fallback",
+                    target=f"free_chat:{norm_session}",
+                    status="FALLBACK",
+                    details={
+                        "failed_model": candidate,
+                        "next_model": remaining[0],
+                        "error_type": type(last_error).__name__ if last_error else "EmptyResponse",
+                    },
+                )
+
+        if not answer:
+            if last_error is not None:
+                raise last_error
+            raise RuntimeError("Hiçbir modelden geçerli yanıt alınamadı.")
+
         raw_usage = getattr(self.llm_client, "last_usage", None)
         token_usage = (
             {

@@ -261,7 +261,7 @@ class TestFreeChatModelsEndpointAndUi:
     def test_free_chat_model_priority_bearer_header_and_custom_model_override(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        free_model_id = "openrouter/cognitivecomputations/dolphin-mistral-24b-venice-edition:free"
+        free_model_id = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
         monkeypatch.setenv("FREE_CHAT_MODEL", free_model_id)
 
         audit_db = tmp_path / "logs" / "audit.db"
@@ -344,6 +344,68 @@ class TestFreeChatModelsEndpointAndUi:
         assert fb_body["source"] == "env_fallback"
         assert fb_body["models"][0] == free_model_id
         assert "env/strong-model" in fb_body["models"]
+
+    def test_free_chat_auto_fallback_on_404_and_empty_response(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        primary_model = "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+        monkeypatch.setenv("FREE_CHAT_MODEL", primary_model)
+
+        audit_db = tmp_path / "logs" / "audit.db"
+        attempted_models: list[str] = []
+
+        class FakeNotFoundError(Exception):
+            status_code = 404
+
+        def fake_create(**kwargs):
+            m = kwargs["model"]
+            attempted_models.append(m)
+            if m == primary_model:
+                raise FakeNotFoundError("404 No endpoints found for model")
+            if m == "openrouter/fallback-empty":
+                return _fake_completion("   ")
+            return _fake_completion("Yedek model başarıyla yanıt verdi.")
+
+        audit_logger = AuditLogger(db_path=audit_db)
+        client_llm = OmniRouteClient(
+            strong_model="env/strong-model",
+            fast_model="env/fast-model",
+            fallback_models=["openrouter/fallback-empty", "openrouter/fallback-working"],
+            audit_logger=audit_logger,
+        )
+        client_llm.client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=fake_create)),
+            models=SimpleNamespace(list=lambda: SimpleNamespace(data=[])),
+        )
+
+        app = create_app(
+            reports_dir=tmp_path / "reports",
+            audit_db=audit_db,
+            memory_db=tmp_path / "logs" / "memory.db",
+            chat_db=tmp_path / "logs" / "chat_history.db",
+            llm_client=client_llm,
+            rate_limit_enabled=False,
+        )
+        res = TestClient(app).post(
+            "/api/chat/free",
+            json={"message": "Test otomatik yedek geçiş", "session_id": "free_fb_test"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "SUCCESS"
+        assert body["answer"] == "Yedek model başarıyla yanıt verdi."
+        assert body["model"] == "openrouter/fallback-working"
+        assert body["model_fallback_used"] is True
+        assert attempted_models == [
+            primary_model,
+            "openrouter/fallback-empty",
+            "openrouter/fallback-working",
+        ]
+
+        fb_events = [
+            e for e in audit_logger.get_events(limit=20) if e.action == "free_chat_fallback"
+        ]
+        assert len(fb_events) == 2
 
     def test_rbac_and_dashboard_contains_free_chat_tab(self, tmp_path: Path) -> None:
         assert normalize_free_session_id("") == "free_default"

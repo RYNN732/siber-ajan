@@ -88,3 +88,7 @@ jobs:
 
       - name: Verify hardened Dockerfile build
         run: docker build --no-cache -t siber-ajan:ci .
+
+      # A successful build does not prove the app starts: catch modules missing from the image.
+      - name: Verify the app imports inside the image
+        run: docker run --rm siber-ajan:ci python -c "import src.web.app"

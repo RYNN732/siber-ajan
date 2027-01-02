@@ -5,16 +5,24 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-from typing import Iterable
+from typing import Iterable, NamedTuple
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
+
+from src.core.security_guard import DEFAULT_ALLOWED_TARGETS
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 _DOMAIN_LABEL_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
 _LOOPBACK_HOSTNAMES = frozenset({"localhost", "localhost.localdomain"})
+
+# "@" and the backslash are here because URL parsers disagree about them: a scanner could contact a
+# different host than the one validated (e.g. http://127.0.0.1:80@example.com/).
+_LAB_TARGET_UNSAFE_RE = re.compile(r"[\s\x00-\x1f\x7f;&|`$<>(){}'\"\\@]")
+_LAB_HOST_RE = re.compile(r"[a-z0-9.\-]+")
+_LAB_HOST_SUFFIXES = (".local", ".lab")
 
 
 class ScopeViolationError(Exception):
@@ -218,3 +226,97 @@ class ScopeGuard:
                 return normalized
 
         raise ScopeViolationError(f"Target domain '{normalized}' is outside ALLOWED_TARGETS.")
+
+
+class LabTarget(NamedTuple):
+    """A target that passed :func:`validate_lab_target`."""
+
+    host: str
+    url: str
+
+
+def _is_lab_address(ip_obj: IPAddress) -> bool:
+    return ip_obj.is_private and not (
+        ip_obj.is_link_local
+        or ip_obj.is_unspecified
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+    )
+
+
+def validate_lab_target(target: str, *, allow_network: bool = False) -> LabTarget:
+    """Validate a target that will be scanned *from inside the Kali VM*.
+
+    The target must be a lab address (private IP, or a ``.local`` / ``.lab`` name) and be
+    listed in ``ALLOWED_TARGETS``. Loopback is always accepted: seen from Kali it is the
+    Kali VM itself. ``allow_network`` additionally accepts CIDR blocks.
+
+    Raises :class:`ScopeViolationError` with a user-facing message otherwise.
+    """
+    raw = target.strip() if isinstance(target, str) else ""
+    if not raw:
+        raise ScopeViolationError("Hedef boş olamaz.")
+    if raw.startswith("-") or _LAB_TARGET_UNSAFE_RE.search(raw):
+        raise ScopeViolationError("Geçersiz hedef formatı.")
+
+    if "/" in raw and "://" not in raw:
+        try:
+            network = ipaddress.ip_network(raw, strict=False)
+        except ValueError:
+            pass
+        else:
+            # Never fall through to the URL branch: some tools (whatweb) expand CIDR themselves.
+            if not allow_network:
+                raise ScopeViolationError("Bu araç ağ aralığı (CIDR) kabul etmez; tek bir hedef girin.")
+            if not network.is_private or not _is_lab_address(network.network_address):
+                raise ScopeViolationError(
+                    "Güvenlik politikası: Sadece yerel/lab IP adresleri taranabilir."
+                )
+            _require_allowed_target(raw)
+            return LabTarget(host=raw, url="")
+
+    url = raw if "://" in raw else f"http://{raw}"
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        _ = parsed.port  # raises ValueError for a malformed port
+    except ValueError as exc:
+        raise ScopeViolationError("Geçersiz hedef formatı.") from exc
+    if parsed.scheme not in {"http", "https"} or not _LAB_HOST_RE.fullmatch(host):
+        raise ScopeViolationError("Geçersiz hedef formatı.")
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        if host == "localhost":
+            return LabTarget(host=host, url=url)
+        if not host.endswith(_LAB_HOST_SUFFIXES):
+            raise ScopeViolationError(
+                "Güvenlik politikası: Sadece localhost, yerel/lab IP adresleri veya "
+                ".local/.lab adları taranabilir."
+            ) from None
+    else:
+        if ip_obj.is_loopback:
+            return LabTarget(host=host, url=url)
+        if not _is_lab_address(ip_obj):
+            raise ScopeViolationError(
+                "Güvenlik politikası: Sadece yerel/lab IP adresleri taranabilir."
+            )
+
+    _require_allowed_target(host)
+    return LabTarget(host=host, url=url)
+
+
+def _require_allowed_target(target: str) -> None:
+    load_dotenv()
+    try:
+        guard = ScopeGuard(os.getenv("ALLOWED_TARGETS", "").strip() or DEFAULT_ALLOWED_TARGETS)
+    except ValueError as exc:
+        raise ScopeViolationError(
+            "ALLOWED_TARGETS okunamadı: .env içinde geçersiz bir kayıt var."
+        ) from exc
+    if not guard.is_allowed(target):
+        raise ScopeViolationError(
+            f"Hedef '{target}' ALLOWED_TARGETS kapsamı dışında. "
+            "Yetkili bir lab hedefiyse .env içindeki ALLOWED_TARGETS listesine ekleyin."
+        )

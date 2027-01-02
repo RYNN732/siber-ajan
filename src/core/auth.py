@@ -168,6 +168,7 @@ def is_role_authorized(role: str, method: str, path: str) -> bool:
                 "/api/chat/image",
                 "/api/lab/kali/start",
                 "/api/lab/kali/stop",
+                "/api/lab/kali/full-scan",
             }
             or (
                 norm_path.startswith("/api/engagements/")

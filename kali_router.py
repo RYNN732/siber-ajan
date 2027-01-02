@@ -1,9 +1,11 @@
 from dataclasses import asdict
 from typing import List
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from kali_bridge import ALLOWED_TOOLS, KaliBridge
+from src.core.audit import AuditLogger
+from src.core.security_guard import SecurityGuard
 
 router = APIRouter(prefix="/api/kali", tags=["kali"])
 
@@ -27,13 +29,27 @@ def kali_tools():
 
 
 @router.post("/run")
-def kali_run(req: KaliRunRequest):
+def kali_run(req: KaliRunRequest, request: Request):
     bridge = KaliBridge()
     result = bridge.run_tool(
         tool_id=req.tool_id,
         target=req.target,
         extra_args=req.extra_args,
         user_approved=req.user_approved,
+    )
+    guard = SecurityGuard()
+    AuditLogger(db_path=getattr(request.app.state, "audit_db", "logs/audit.db")).log_event(
+        agent_name="kali_bridge",
+        action="kali_tool_run",
+        target=guard.redact_secrets(req.target)[:255],
+        status=result.status.upper(),
+        details={
+            "tool": req.tool_id[:64],
+            "command": guard.redact_secrets(result.command)[:1000],
+            "user_approved": req.user_approved,
+            "exit_code": result.exit_code if result.status in {"completed", "failed"} else None,
+            "message": guard.redact_secrets(result.message)[:300],
+        },
     )
     return asdict(result)
 
@@ -84,6 +100,14 @@ def kali_ui():
   .eng-bar select { flex: 1; min-width: 240px; margin-bottom: 0; }
   .eng-form { display: none; background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
   .eng-hint { font-size: 12px; color: #8b949e; margin-top: 4px; }
+  .layer-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0; }
+  @media (max-width: 720px) { .layer-grid { grid-template-columns: 1fr 1fr; } }
+  .layer-pill { background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 12px; }
+  .layer-pill strong { display: block; margin-bottom: 4px; color: #e6edf3; }
+  .layer-pill.running { border-color: #388bfd; background: #1f6feb1f; }
+  .layer-pill.ok { border-color: #2ea043; background: #23863622; }
+  .layer-pill.err { border-color: #f85149; background: #f8514922; }
+  .scan-report-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid #30363d; }
   .btn-back { background: #21262d; color: #e6edf3; text-decoration: none; padding: 8px 14px; border-radius: 6px; font-size: 13px; }
   #approvalBox { display: none; border-color: #d29922; background: #d299221a; }
   pre { background: #010409; border: 1px solid #30363d; border-radius: 6px; padding: 14px; overflow-x: auto; white-space: pre-wrap; min-height: 160px; font-size: 13px; color: #7ee787; }
@@ -100,6 +124,36 @@ def kali_ui():
       <span id="statusBadge" class="badge">Kontrol ediliyor...</span>
       <a class="btn-back" href="/">Ana Panele Dön</a>
     </div>
+  </div>
+
+  <div id="fourLayerScanCard" class="card">
+    <div class="output-header">
+      <strong>4 Katmanlı Yerel Lab Analizi</strong>
+      <span id="fullScanStatusText" class="badge">Hazır</span>
+    </div>
+    <div class="row" style="grid-template-columns: 2fr 1fr auto; align-items: end;">
+      <div>
+        <label for="fullScanTargetInput">Yerel Hedef URL / IP</label>
+        <input id="fullScanTargetInput" value="http://127.0.0.1:8000" placeholder="http://127.0.0.1:8000 veya 10.0.2.x" style="margin-bottom:0;" />
+      </div>
+      <div>
+        <label for="fullScanProfileSelect">Tarama Profili</label>
+        <select id="fullScanProfileSelect" style="margin-bottom:0;">
+          <option value="fast" selected>Hızlı Keşif (fast)</option>
+          <option value="deep">Derin Analiz (deep)</option>
+        </select>
+      </div>
+      <div>
+        <button id="startFullScanBtn" class="btn-primary" type="button" onclick="startFourLayerScan()">4 Katmanlı Analizi Başlat</button>
+      </div>
+    </div>
+    <div class="layer-grid">
+      <div id="layerStatus1" class="layer-pill"><strong>Katman 1: Ağ/Servis</strong><span>Bekliyor</span></div>
+      <div id="layerStatus2" class="layer-pill"><strong>Katman 2: Teknoloji</strong><span>Bekliyor</span></div>
+      <div id="layerStatus3" class="layer-pill"><strong>Katman 3: Şablonlar</strong><span>Bekliyor</span></div>
+      <div id="layerStatus4" class="layer-pill"><strong>Katman 4: OWASP ZAP</strong><span>Bekliyor</span></div>
+    </div>
+    <div id="fullScanResultBox" style="display:none; margin-top:10px; background:#0d1117; border:1px solid #30363d; border-radius:8px; padding:12px; font-size:13px;"></div>
   </div>
 
   <div class="card">
@@ -717,6 +771,129 @@ async function stopKaliVm() {
   } finally {
     if (btn) btn.textContent = 'Kali Kapat';
     refreshKaliVmStatus();
+  }
+}
+
+function setLayerPillState(elId, title, stateClass, text) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.className = `layer-pill ${stateClass || ''}`.trim();
+  el.innerHTML = `<strong>${escHtml(title)}</strong><span>${escHtml(text)}</span>`;
+}
+
+async function startFourLayerScan() {
+  const targetInput = document.getElementById('fullScanTargetInput');
+  const profileSel = document.getElementById('fullScanProfileSelect');
+  const btn = document.getElementById('startFullScanBtn');
+  const statusEl = document.getElementById('fullScanStatusText');
+  const resultBox = document.getElementById('fullScanResultBox');
+
+  const target = (targetInput ? targetInput.value : '').trim();
+  const profile = (profileSel ? profileSel.value : 'fast') || 'fast';
+  if (!target) {
+    alert('Lütfen yerel bir hedef URL veya IP girin.');
+    return;
+  }
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Analiz Çalışıyor...'; }
+  if (statusEl) { statusEl.textContent = '4 Katman + Ajan Analizi Sürüyor...'; statusEl.className = 'badge ok'; }
+  if (resultBox) { resultBox.style.display = 'none'; resultBox.innerHTML = ''; }
+
+  setLayerPillState('layerStatus1', 'Katman 1: Ağ/Servis', 'running', 'Çalışıyor...');
+  setLayerPillState('layerStatus2', 'Katman 2: Teknoloji', 'running', 'Sırada / Çalışıyor...');
+  setLayerPillState('layerStatus3', 'Katman 3: Şablonlar', 'running', 'Sırada / Çalışıyor...');
+  setLayerPillState('layerStatus4', 'Katman 4: OWASP ZAP', 'running', 'Sırada / Çalışıyor...');
+
+  try {
+    const res = await fetch('/api/lab/kali/full-scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target, profile })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const errMsg = data.detail || '4 katmanlı analiz başarısız oldu.';
+      if (statusEl) { statusEl.textContent = 'Hata'; statusEl.className = 'badge err'; }
+      setLayerPillState('layerStatus1', 'Katman 1: Ağ/Servis', 'err', 'Durduruldu');
+      setLayerPillState('layerStatus2', 'Katman 2: Teknoloji', 'err', 'Durduruldu');
+      setLayerPillState('layerStatus3', 'Katman 3: Şablonlar', 'err', 'Durduruldu');
+      setLayerPillState('layerStatus4', 'Katman 4: OWASP ZAP', 'err', 'Durduruldu');
+      if (resultBox) {
+        resultBox.style.display = 'block';
+        resultBox.innerHTML = `<div style="color:#ff7b72;"><strong>Hata:</strong> ${escHtml(errMsg)}</div>`;
+      }
+      return;
+    }
+
+    const ls = data.layers_summary || {};
+    const layerMeta = [
+      ['layerStatus1', 'Katman 1: Ağ/Servis', ls.layer_1_nmap],
+      ['layerStatus2', 'Katman 2: Teknoloji', ls.layer_2_whatweb],
+      ['layerStatus3', 'Katman 3: Şablonlar', ls.layer_3_nuclei],
+      ['layerStatus4', 'Katman 4: OWASP ZAP', ls.layer_4_zap]
+    ];
+    for (const [elId, title, info] of layerMeta) {
+      if (!info) continue;
+      if (info.ok) {
+        setLayerPillState(elId, title, 'ok', `Tamamlandı (${info.findings_count || 0} bulgu)`);
+      } else {
+        setLayerPillState(elId, title, 'err', info.error ? `Hata: ${info.error.slice(0, 60)}` : 'Hata');
+      }
+    }
+
+    const gaps = data.coverage_gaps || [];
+    if (statusEl) {
+      statusEl.textContent = gaps.length ? 'Eksik Tamamlandı' : 'Tamamlandı';
+      statusEl.className = gaps.length ? 'badge err' : 'badge ok';
+    }
+    if (resultBox) {
+      const dist = data.risk_distribution || { high: 0, medium: 0, low: 0 };
+      const gate = (data.quality_gate && data.quality_gate.status) || 'UNKNOWN';
+      const gapNote = gaps.length
+        ? `<div style="color:#ff7b72; margin-bottom:8px;"><strong>Eksik kapsam:</strong> ${gaps.length} katman sonuç üretmedi. Bulgu olmaması hedefin güvenli olduğu anlamına gelmez.</div>`
+        : '';
+      const reportLinks = data.report_filename
+        ? `<div class="scan-report-bar">
+             <strong>Oluşturulan Rapor:</strong> <code>${escHtml(data.report_filename)}</code>
+             <a class="btn-back" href="${escHtml(data.report_download_url)}" download>Raporu İndir (.md)</a>
+             <a class="btn-back" href="${escHtml(data.report_pdf_url)}" download>PDF İndir</a>
+             <a class="btn-back" href="/">Ana Panelde Görüntüle</a>
+           </div>`
+        : '';
+
+      const layerRows = layerMeta.map(([, title, info]) => {
+        if (!info) return '';
+        const preview = info.ok
+          ? (info.stdout_preview ? `<div class="basket-meta">${escHtml(info.stdout_preview.slice(0, 260))}</div>` : '')
+          : `<div style="color:#ff7b72; font-size:12px;">${escHtml(info.error || 'Katman çalıştırılamadı.')}</div>`;
+        return `<div class="cve-item">
+          <div><strong>${escHtml(title)}</strong> · ${info.ok ? '<span style="color:#7ee787;">OK</span>' : '<span style="color:#ff7b72;">HATA</span>'} (${info.findings_count || 0} bulgu)</div>
+          ${preview}
+        </div>`;
+      }).join('');
+
+      resultBox.style.display = 'block';
+      resultBox.innerHTML = `
+        <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+          <span><strong>Hedef:</strong> <code>${escHtml(data.target)}</code></span>
+          <span><strong>Doğrulanan:</strong> ${data.verified_count || 0}</span>
+          <span><strong>Elenen FP:</strong> ${data.false_positives_filtered || 0}</span>
+          <span><strong>Risk:</strong> H:${dist.high || 0} · M:${dist.medium || 0} · L:${dist.low || 0}</span>
+          <span class="badge ${gate === 'PASS' ? 'ok' : 'err'}">Gate: ${escHtml(gate)}</span>
+        </div>
+        ${gapNote}
+        ${layerRows}
+        ${reportLinks}
+      `;
+    }
+  } catch (e) {
+    if (statusEl) { statusEl.textContent = 'Bağlantı Hatası'; statusEl.className = 'badge err'; }
+    if (resultBox) {
+      resultBox.style.display = 'block';
+      resultBox.innerHTML = `<div style="color:#ff7b72;">İstek hatası: ${escHtml(e.message)}</div>`;
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '4 Katmanlı Analizi Başlat'; }
   }
 }
 

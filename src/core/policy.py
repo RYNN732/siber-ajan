@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -16,6 +17,10 @@ from pydantic import BaseModel
 from src.core.audit import AuditLogger
 from src.core.security_guard import SecurityGuard
 from src.reporting.diff_engine import ReportDiffEngine, _normalize_severity
+
+# Report section listing checks that produced no result. Written by ReportingAgent and read
+# back by evaluate_report_file, so re-evaluating a saved report cannot turn it into PASS.
+COVERAGE_GAPS_HEADING = "### Eksik Kapsam Uyarısı"
 
 DEFAULT_POLICY_MAX_HIGH = 0
 DEFAULT_POLICY_MAX_MEDIUM = 5
@@ -388,8 +393,13 @@ class PolicyGate:
         suppression_store: SuppressionStore | None = None,
         default_target: str = "",
         now: datetime | None = None,
+        coverage_gaps: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Evaluate findings against policy thresholds, separating suppressed entries."""
+        """Evaluate findings against policy thresholds, separating suppressed entries.
+
+        ``coverage_gaps`` names checks that did not run. "No findings" is then not evidence of
+        a clean target, so the result is ``INCOMPLETE`` instead of ``PASS``.
+        """
         active, suppressed = self.partition_findings(
             findings,
             suppression_store=suppression_store,
@@ -416,10 +426,17 @@ class PolicyGate:
                 f"Low bulgu sayısı ({counts['low']}) politika eşiği ({self.max_low}) üstünde."
             )
 
-        status = "PASS" if not violations else "FAIL"
+        gaps = list(coverage_gaps or [])
+        if violations:
+            status = "FAIL"
+        elif gaps:
+            status = "INCOMPLETE"
+        else:
+            status = "PASS"
         return {
             "status": status,
             "violations": violations,
+            "coverage_gaps": gaps,
             "counts": {
                 "high": counts["high"],
                 "medium": counts["medium"],
@@ -434,6 +451,30 @@ class PolicyGate:
             },
             "suppressed_findings": suppressed,
         }
+
+    @staticmethod
+    def _read_coverage_gaps(path: Path) -> list[str]:
+        """Return the checks a saved .md or .json report declares as not run."""
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.suffix.lower() == ".json":
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                return []
+            evaluation = payload.get("policy_evaluation") if isinstance(payload, dict) else None
+            gaps = evaluation.get("coverage_gaps") if isinstance(evaluation, dict) else None
+            return [str(item) for item in gaps] if isinstance(gaps, list) else []
+
+        gaps = []
+        in_section = False
+        for line in text.splitlines():
+            if line.strip() == COVERAGE_GAPS_HEADING:
+                in_section = True
+            elif in_section and line.startswith("#"):
+                break
+            elif in_section and line.startswith("- "):
+                gaps.append(line[2:].strip())
+        return gaps
 
     def evaluate_report_file(
         self,
@@ -451,6 +492,7 @@ class PolicyGate:
             suppression_store=suppression_store,
             default_target=target,
             now=now,
+            coverage_gaps=self._read_coverage_gaps(path),
         )
         result["report_name"] = self.security_guard.redact_secrets(path.name)
         return result

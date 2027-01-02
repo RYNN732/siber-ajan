@@ -38,10 +38,11 @@ WORKDIR /app
 COPY --from=builder --chown=root:appuser /opt/venv /opt/venv
 COPY --chown=root:appuser src ./src
 COPY --chown=root:appuser knowledge_base ./knowledge_base
+COPY --chown=root:appuser kali_bridge.py kali_router.py ./
 
 # Grant write permissions strictly to /app/logs and /app/reports
 RUN mkdir -p /app/logs /app/reports \
-    && chmod -R a-w /app/src /app/knowledge_base \
+    && chmod -R a-w /app/src /app/knowledge_base /app/kali_bridge.py /app/kali_router.py \
     && chown -R appuser:appuser /app/logs /app/reports \
     && chmod 750 /app/logs /app/reports
 

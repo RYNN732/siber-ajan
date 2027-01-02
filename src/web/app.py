@@ -90,6 +90,7 @@ from src.tools.forensics_analyzer import ForensicsArtifactAnalyzer
 from src.tools.os_hardening_auditor import OSSecurityAuditor
 from src.tools.report_importer import SecurityReportImporter
 from src.tools.report_parser import PassiveReportParser
+from src.web import kali_orchestrator
 from kali_router import router as kali_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -359,6 +360,16 @@ class FreeChatImageRequest(BaseModel):
     )
 
 
+class KaliFullScanRequest(BaseModel):
+    """Request payload for 4-layer local lab scan orchestration."""
+
+    target: str = Field(..., min_length=1, max_length=255, description="Local/lab target URL or IP.")
+    profile: Literal["fast", "deep"] = Field(
+        default="fast",
+        description="Scan profile: fast or deep.",
+    )
+
+
 class OrchestrateRequest(BaseModel):
     """Request payload for the Master Orchestrator multi-specialist endpoint."""
 
@@ -611,6 +622,7 @@ def create_app(
         description="Modüler otonom savunma güvenliği ajanı için yerel (127.0.0.1) yönetim arayüzü.",
         version="3.2.0",
     )
+    application.state.audit_db = audit_path
     application.include_router(kali_router)
 
     def _get_services() -> tuple[AuditLogger, KnowledgeBase, ToolRegistry]:
@@ -3274,6 +3286,402 @@ def create_app(
             "vm_name": vm_name,
             "vm_running": True,
             "zap_ready": False,
+        }
+
+    def _extract_findings_from_4_layer_scan(
+        scan_data: dict[str, Any],
+        guard: SecurityGuard,
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], str]:
+        """Convert 4-layer kali_orchestrator JSON output into normalized findings + layer summaries."""
+        target_label = guard.redact_secrets(str(scan_data.get("target") or scan_data.get("host") or "lab"))
+        layers = scan_data.get("layers") if isinstance(scan_data.get("layers"), dict) else {}
+        findings: list[dict[str, Any]] = []
+        summaries: dict[str, dict[str, Any]] = {}
+        raw_sections: list[str] = []
+
+        # Layer 1: Nmap
+        l1 = layers.get("layer_1_nmap") if isinstance(layers.get("layer_1_nmap"), dict) else {}
+        l1_stdout = guard.redact_secrets(str(l1.get("stdout") or ""))
+        l1_stderr = guard.redact_secrets(str(l1.get("stderr") or ""))
+        l1_ports = 0
+        sensitive_ports = {21, 22, 23, 25, 139, 445, 1433, 3306, 3389, 5432, 6379, 8080, 27017}
+        for line in l1_stdout.splitlines():
+            m = re.match(r"^\s*(\d+)/(tcp|udp)\s+open\s+(\S+)\s*(.*)$", line.strip())
+            if not m:
+                continue
+            l1_ports += 1
+            port_num = int(m.group(1))
+            proto = m.group(2)
+            service = m.group(3)
+            version_info = m.group(4).strip()
+            sev = "medium" if port_num in sensitive_ports else "low"
+            findings.append(
+                {
+                    "rule_id": f"KALI-NMAP-PORT-{port_num}",
+                    "severity": sev,
+                    "file": f"{target_label}:{port_num}/{proto}",
+                    "line": 0,
+                    "message": (
+                        f"Açık servis tespit edildi: {port_num}/{proto} ({service}"
+                        f"{f' — {version_info}' if version_info else ''})."
+                    ),
+                    "recommendation": (
+                        "Gereksiz portları güvenlik duvarı ile kapatın, açık servisleri güncel tutun "
+                        "ve güçlü kimlik doğrulama / TLS yapılandırın."
+                    ),
+                    "source_layer": "layer_1_nmap",
+                }
+            )
+        summaries["layer_1_nmap"] = {
+            "label": "Katman 1: Ağ/Servis (Nmap)",
+            "ok": bool(l1.get("ok")),
+            "command": guard.redact_secrets(str(l1.get("command") or "")),
+            "findings_count": l1_ports,
+            "stdout_preview": l1_stdout[:1000],
+            "error": l1_stderr[:300] if not l1.get("ok") else "",
+        }
+        if l1_stdout:
+            raw_sections.append(f"[Katman 1 - Nmap]\n{l1_stdout[:2500]}")
+
+        # Layer 2: WhatWeb
+        l2 = layers.get("layer_2_whatweb") if isinstance(layers.get("layer_2_whatweb"), dict) else {}
+        l2_stdout = guard.redact_secrets(str(l2.get("stdout") or ""))
+        l2_stderr = guard.redact_secrets(str(l2.get("stderr") or ""))
+        l2_lines = [ln.strip() for ln in l2_stdout.splitlines() if ln.strip()]
+        if l2_lines:
+            findings.append(
+                {
+                    "rule_id": "KALI-WHATWEB-TECH-FINGERPRINT",
+                    "severity": "low",
+                    "file": target_label,
+                    "line": 0,
+                    "message": f"Web teknoloji parmak izi tespit edildi: {l2_lines[0][:260]}",
+                    "recommendation": (
+                        "Server / X-Powered-By gibi sürüm ifşa eden HTTP başlıklarını kaldırın ve "
+                        "tespit edilen bileşenlerin güncel yamalarını uygulayın."
+                    ),
+                    "source_layer": "layer_2_whatweb",
+                }
+            )
+        summaries["layer_2_whatweb"] = {
+            "label": "Katman 2: Teknoloji (WhatWeb)",
+            "ok": bool(l2.get("ok")),
+            "command": guard.redact_secrets(str(l2.get("command") or "")),
+            "findings_count": len(l2_lines),
+            "stdout_preview": l2_stdout[:1000],
+            "error": l2_stderr[:300] if not l2.get("ok") else "",
+        }
+        if l2_stdout:
+            raw_sections.append(f"[Katman 2 - WhatWeb]\n{l2_stdout[:1500]}")
+
+        # Layer 3: Nuclei
+        l3 = layers.get("layer_3_nuclei") if isinstance(layers.get("layer_3_nuclei"), dict) else {}
+        l3_raw_findings = l3.get("findings") if isinstance(l3.get("findings"), list) else []
+        l3_stderr = guard.redact_secrets(str(l3.get("stderr") or ""))
+        l3_count = 0
+        for idx, raw_line in enumerate(l3_raw_findings[:100], start=1):
+            clean_line = guard.redact_secrets(str(raw_line or "").strip())
+            if not clean_line:
+                continue
+            l3_count += 1
+            low_line = clean_line.lower()
+            if "[critical]" in low_line or "[high]" in low_line:
+                sev = "high"
+            elif "[medium]" in low_line:
+                sev = "medium"
+            else:
+                sev = "low"
+            tag_match = re.match(r"^\[([a-zA-Z0-9._-]+)\]", clean_line)
+            rule_suffix = tag_match.group(1).upper()[:40] if tag_match else f"FINDING-{idx}"
+            findings.append(
+                {
+                    "rule_id": f"KALI-NUCLEI-{rule_suffix}",
+                    "severity": sev,
+                    "file": target_label,
+                    "line": 0,
+                    "message": clean_line[:320],
+                    "recommendation": (
+                        "Nuclei şablon eşleşmesini manuel olarak doğrulayın, ilgili güvenlik yamasını "
+                        "veya yapılandırma sertleştirmesini uygulayın."
+                    ),
+                    "source_layer": "layer_3_nuclei",
+                }
+            )
+        summaries["layer_3_nuclei"] = {
+            "label": "Katman 3: Şablonlar (Nuclei)",
+            "ok": bool(l3.get("ok")),
+            "command": guard.redact_secrets(str(l3.get("command") or "")),
+            "findings_count": l3_count,
+            "stdout_preview": guard.redact_secrets(str(l3.get("stdout") or ""))[:1000],
+            "error": l3_stderr[:300] if not l3.get("ok") else "",
+        }
+        if l3_count:
+            raw_sections.append(
+                "[Katman 3 - Nuclei]\n"
+                + "\n".join(guard.redact_secrets(str(x)) for x in l3_raw_findings[:30])
+            )
+
+        # Layer 4: OWASP ZAP (Spider + Passive Scan alerts)
+        l4 = layers.get("layer_4_zap") if isinstance(layers.get("layer_4_zap"), dict) else {}
+        l4_alerts = l4.get("alerts") if isinstance(l4.get("alerts"), list) else []
+        l4_error = guard.redact_secrets(str(l4.get("error") or ""))
+        seen_zap: set[tuple[str, str]] = set()
+        zap_unique_count = 0
+        for alert in l4_alerts[:200]:
+            if not isinstance(alert, dict):
+                continue
+            plugin_id = str(alert.get("pluginId") or alert.get("pluginid") or "ALERT").strip()
+            alert_name = guard.redact_secrets(str(alert.get("alert") or alert.get("name") or "ZAP Alert").strip())
+            alert_url = guard.redact_secrets(str(alert.get("url") or target_label).strip())
+            dedup_key = (plugin_id, alert_url)
+            if dedup_key in seen_zap:
+                continue
+            seen_zap.add(dedup_key)
+            zap_unique_count += 1
+
+            risk_raw = str(alert.get("risk") or alert.get("riskdesc") or "").strip().lower()
+            if risk_raw.startswith("high") or risk_raw.startswith("critical"):
+                sev = "high"
+            elif risk_raw.startswith("medium"):
+                sev = "medium"
+            else:
+                sev = "low"
+
+            cwe_id = str(alert.get("cweid") or "").strip()
+            desc = guard.redact_secrets(str(alert.get("description") or alert.get("desc") or "").strip())
+            solution = guard.redact_secrets(str(alert.get("solution") or "").strip())
+            finding_item: dict[str, Any] = {
+                "rule_id": f"ZAP-{plugin_id}",
+                "severity": sev,
+                "file": alert_url,
+                "line": 0,
+                "message": f"{alert_name}{f': {desc[:220]}' if desc else ''}",
+                "recommendation": solution[:400]
+                or "OWASP ZAP pasif uyarısına göre ilgili HTTP güvenlik başlığı/yapılandırmasını sertleştirin.",
+                "source_layer": "layer_4_zap",
+            }
+            if cwe_id and cwe_id.isdigit() and int(cwe_id) > 0:
+                finding_item["cwe_id"] = f"CWE-{cwe_id}"
+            findings.append(finding_item)
+
+        summaries["layer_4_zap"] = {
+            "label": "Katman 4: OWASP ZAP",
+            "ok": bool(l4.get("ok")),
+            "command": "OWASP ZAP Spider + Passive Scan",
+            "findings_count": zap_unique_count,
+            "stdout_preview": f"{zap_unique_count} tekil ZAP uyarısı ({len(l4_alerts)} ham kayıt)"
+            if l4.get("ok")
+            else "",
+            "error": l4_error[:300] if not l4.get("ok") else "",
+        }
+        if zap_unique_count:
+            raw_sections.append(
+                f"[Katman 4 - OWASP ZAP]\nToplam {zap_unique_count} tekil uyarı tespit edildi."
+            )
+
+        combined_raw = "\n\n".join(raw_sections)[:8000]
+        return findings, summaries, combined_raw
+
+    @application.post("/api/lab/kali/full-scan")
+    def run_kali_4_layer_full_scan(request: KaliFullScanRequest) -> dict[str, Any]:
+        """Run the 4-layer local lab scan and pipe findings through Verification -> Advisor -> Reporting."""
+        audit_logger, knowledge_base, _ = _get_services()
+        chat_store = _get_chat_store()
+        guard = SecurityGuard()
+
+        clean_target = request.target.strip()
+        if not clean_target or re.search(r"[;&|`$()<>'\"\\\r\n\s]", clean_target):
+            audit_logger.log_event(
+                agent_name="kali_4layer_orchestrator",
+                action="kali_full_scan",
+                target=clean_target[:120],
+                status="BLOCKED",
+                details={"error": "invalid_target_characters"},
+            )
+            raise HTTPException(
+                status_code=400,
+                detail="Geçersiz hedef formatı: hedef URL/IP boşluk veya kabuk özel karakterleri içeremez.",
+            )
+
+        try:
+            scan_data = kali_orchestrator.run_4_layer_scan(clean_target, request.profile)
+        except ValueError as exc:
+            audit_logger.log_event(
+                agent_name="kali_4layer_orchestrator",
+                action="kali_full_scan",
+                target=clean_target[:120],
+                status="BLOCKED",
+                details={"error": str(exc)},
+            )
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            audit_logger.log_event(
+                agent_name="kali_4layer_orchestrator",
+                action="kali_full_scan",
+                target=clean_target[:120],
+                status="FAILED",
+                details={"error_type": type(exc).__name__},
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="4 katmanlı yerel lab analizi yürütülürken beklenmeyen bir hata oluştu.",
+            ) from exc
+
+        extracted_findings, layers_summary, combined_raw = _extract_findings_from_4_layer_scan(
+            scan_data, guard
+        )
+        resolved_target = guard.redact_secrets(str(scan_data.get("target") or clean_target))
+
+        # A layer that did not run must never read as "no findings".
+        coverage_gaps = [
+            f"{layer['label']}: {' '.join(layer['error'].split()) or 'sonuç üretmedi'}"
+            for layer in layers_summary.values()
+            if not layer["ok"]
+        ]
+        if len(coverage_gaps) == len(layers_summary) and not extracted_findings:
+            audit_logger.log_event(
+                agent_name="kali_4layer_orchestrator",
+                action="kali_full_scan",
+                target=resolved_target,
+                status="FAILED",
+                details={"profile": request.profile, "coverage_gaps": coverage_gaps},
+            )
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "Tarama yapılamadı, rapor oluşturulmadı: hiçbir katman sonuç üretmedi. "
+                    + " | ".join(coverage_gaps)
+                ),
+            )
+
+        client = llm_client or OmniRouteClient(audit_logger=audit_logger)
+
+        # Stage 1: VerificationAgent (false-positive filtering + KnowledgeBase persistence)
+        verifier = VerificationAgent(
+            llm_client=client,
+            audit_logger=audit_logger,
+            knowledge_base=knowledge_base,
+        )
+        ver_result = verifier.execute(
+            {
+                "target": resolved_target,
+                "task": f"4 Katmanlı Yerel Lab Analizi ({resolved_target}, profil={request.profile})",
+                "findings": extracted_findings,
+            }
+        )
+        verified_findings = [f for f in ver_result.findings if f.get("verified", True)]
+        filtered_fp_count = max(0, len(ver_result.findings) - len(verified_findings))
+
+        risk_distribution = {"high": 0, "medium": 0, "low": 0}
+        for item in verified_findings:
+            sev = str(item.get("severity", "low")).lower()
+            if sev in risk_distribution:
+                risk_distribution[sev] += 1
+            else:
+                risk_distribution["low"] += 1
+
+        # Stage 2: Uzman Ajan (SecurityAdvisorAgent with <untrusted_report_data> isolation)
+        advisor = SecurityAdvisorAgent(
+            llm_client=client,
+            audit_logger=audit_logger,
+            knowledge_base=knowledge_base,
+            chat_history=chat_store,
+            security_guard=guard,
+        )
+        advisor_result = advisor.execute(
+            {
+                "question": (
+                    f"'{resolved_target}' yerel lab hedefi için 4 katmanlı analizde doğrulanan "
+                    f"{len(verified_findings)} bulguyu risk önceliğine göre değerlendir ve "
+                    f"somut sertleştirme/kapatma adımlarını özetle."
+                    + (
+                        f" {len(coverage_gaps)} katman sonuç üretmedi; kapsamın eksik olduğunu belirt "
+                        "ve hedefin temiz olduğu sonucuna varma."
+                        if coverage_gaps
+                        else ""
+                    )
+                ),
+                "tool_output": combined_raw or f"Hedef: {resolved_target} (Profil: {request.profile})",
+                "session_id": f"kali4layer_{int(time.time())}",
+            }
+        )
+
+        # Stage 3: ReportingAgent -> reports/ Markdown report + Quality Gate
+        quality_gate_result = active_policy_gate.evaluate_findings(
+            verified_findings,
+            suppression_store=suppression_store,
+            default_target=resolved_target,
+            coverage_gaps=coverage_gaps,
+        )
+        reporter = ReportingAgent(
+            llm_client=client,
+            audit_logger=audit_logger,
+            use_llm=False,
+        )
+        rep_res = reporter.execute(
+            {
+                "coverage_gaps": coverage_gaps,
+                "target": resolved_target,
+                "task": f"4 Katmanlı Yerel Lab Analizi ({request.profile}) — {resolved_target}",
+                "findings": ver_result.findings,
+                "executed_agents": [
+                    "kali_4layer_orchestrator",
+                    verifier.name,
+                    advisor.name,
+                    reporter.name,
+                ],
+                "llm_verification_summary": advisor_result.summary,
+                "policy_gate": active_policy_gate,
+                "suppression_store": suppression_store,
+                "output_dir": str(reports_path),
+            }
+        )
+        saved_report_filename: str | None = None
+        if rep_res.status == "SUCCESS" and rep_res.metadata.get("report_path"):
+            saved_report_filename = Path(str(rep_res.metadata["report_path"])).name
+
+        audit_logger.log_event(
+            agent_name="kali_4layer_orchestrator",
+            action="kali_full_scan",
+            target=resolved_target,
+            status="PARTIAL" if coverage_gaps else "COMPLETED",
+            details={
+                "profile": request.profile,
+                "coverage_gaps": coverage_gaps,
+                "extracted_count": len(extracted_findings),
+                "verified_count": len(verified_findings),
+                "false_positives_filtered": filtered_fp_count,
+                "report_filename": saved_report_filename,
+            },
+        )
+
+        return {
+            "status": "PARTIAL" if coverage_gaps else "SUCCESS",
+            "coverage_gaps": coverage_gaps,
+            "target": resolved_target,
+            "host": guard.redact_secrets(str(scan_data.get("host") or "")),
+            "profile": scan_data.get("profile", request.profile),
+            "started_at": scan_data.get("started_at"),
+            "finished_at": scan_data.get("finished_at"),
+            "layers_summary": layers_summary,
+            "findings_count": len(extracted_findings),
+            "verified_count": len(verified_findings),
+            "false_positives_filtered": filtered_fp_count,
+            "risk_distribution": risk_distribution,
+            "findings": verified_findings,
+            "assessment_summary": advisor_result.summary,
+            "quality_gate": quality_gate_result,
+            "report_filename": saved_report_filename,
+            "report_download_url": (
+                f"/api/reports/{saved_report_filename}/download"
+                if saved_report_filename
+                else None
+            ),
+            "report_pdf_url": (
+                f"/api/reports/{saved_report_filename}/pdf"
+                if saved_report_filename
+                else None
+            ),
         }
 
     @application.get("/api/chat/history")

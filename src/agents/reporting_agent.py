@@ -11,7 +11,7 @@ from typing import Any
 from src.agents.base import AgentResult, BaseAgent
 from src.core.audit import AuditLogger
 from src.core.llm_client import OmniRouteClient
-from src.core.policy import PolicyGate
+from src.core.policy import COVERAGE_GAPS_HEADING, PolicyGate
 from src.reporting.impact_remediation import ImpactRemediationEngine
 from src.reporting.sarif_exporter import SarifReportExporter
 
@@ -136,6 +136,7 @@ class ReportingAgent(BaseAgent):
         recurring_rule_ids: list[str],
         quality_gate_status: str = "PASS",
         suppressed_count: int = 0,
+        coverage_gaps: list[str] | None = None,
     ) -> str:
         lines: list[str] = [
             "# Çoklu Ajan Güvenlik Değerlendirme Raporu",
@@ -150,9 +151,22 @@ class ReportingAgent(BaseAgent):
             "",
             "## 1. Yönetici Özeti",
             "",
-            executive_narrative,
-            "",
         ]
+        if coverage_gaps:
+            lines.extend(
+                [
+                    COVERAGE_GAPS_HEADING,
+                    "",
+                    "Aşağıdaki kontroller sonuç üretmedi. Bu alanlarda bulgu olmaması hedefin "
+                    "güvenli olduğu anlamına gelmez; sorunu giderip taramayı tekrarlayın.",
+                    "",
+                    *(f"- {_escape_md_cell(gap)}" for gap in coverage_gaps),
+                    "",
+                    "### Değerlendirme",
+                    "",
+                ]
+            )
+        lines.extend([executive_narrative, ""])
 
         if verification_summary:
             lines.extend(
@@ -357,6 +371,7 @@ class ReportingAgent(BaseAgent):
         verification_summary = str(context.get("llm_verification_summary") or "")
         historical_context: list[dict[str, Any]] = list(context.get("historical_context", []))
         model = context.get("model")
+        coverage_gaps: list[str] = [str(gap) for gap in context.get("coverage_gaps") or []]
 
         self.audit_logger.log_event(
             agent_name=self.name,
@@ -379,6 +394,7 @@ class ReportingAgent(BaseAgent):
             verified_findings,
             suppression_store=suppression_store,
             default_target=target,
+            coverage_gaps=coverage_gaps,
         )
         quality_gate_status = str(policy_eval.get("status", "PASS"))
         suppressed_count = int(policy_eval.get("counts", {}).get("suppressed", 0))
@@ -429,6 +445,7 @@ class ReportingAgent(BaseAgent):
             recurring_rule_ids=recurring_rule_ids,
             quality_gate_status=quality_gate_status,
             suppressed_count=suppressed_count,
+            coverage_gaps=coverage_gaps,
         )
 
         json_report_path: Path | None = None
